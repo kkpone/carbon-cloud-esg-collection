@@ -212,6 +212,58 @@ export const BOSS_INDICATOR_ENUMS = {
 
 export const FRAMEWORKS = [...REGULATORY_CATALOG, ...DISCLOSURE_CATALOG, ...RATING_SYSTEMS];
 
+// 阶段一「调研访谈」与阶段二「重要性议题分析」可关联记录（真实联动阶段三指标体系与 AI 收资表）
+export const UPSTREAM_RESEARCH_PROJECTS = [
+  {
+    id: 'RES-2026-01',
+    period: '2026',
+    name: '2026 年度 ESG 前期调研与合规诊断项目',
+    standards: ['A_SHARE', 'MOF', 'ISSB', 'GRI'],
+    ratings: ['ECOVADIS'],
+    industry: 'RT',
+    summary: '5 部门访谈 · 9 条访谈洞察 · 24 项待补 TODO'
+  },
+  {
+    id: 'RES-2026-EU',
+    period: '2026',
+    name: '2026 欧盟出海 CSRD / CBAM 专项调研',
+    standards: ['CSRD', 'ISSB', 'GRI'],
+    ratings: ['ECOVADIS', 'CDP', 'SBTI'],
+    industry: 'RT',
+    summary: '聚焦气候转型、范围1/2/3与产品碳足迹'
+  },
+  {
+    id: 'RES-2025-01',
+    period: '2025',
+    name: '2025 年度 ESG 调研与合规诊断归档',
+    standards: ['A_SHARE', 'GRI'],
+    ratings: ['ECOVADIS'],
+    industry: 'RT',
+    summary: '上年度历史调研归档'
+  }
+];
+
+export const UPSTREAM_MATERIALITY_ANALYSES = [
+  {
+    id: 'MAT-2026-01',
+    period: '2026',
+    name: '2026 年度双重重要性议题分析（10 项实质性议题）',
+    topics: ['E1', 'E2', 'E3', 'E4', 'S1', 'S2', 'S3', 'G1', 'G2', 'G3']
+  },
+  {
+    id: 'MAT-2026-CLIMATE',
+    period: '2026',
+    name: '2026 气候与供应链专项议题评估（6 项议题）',
+    topics: ['E1', 'E2', 'E3', 'S2', 'G1', 'G3']
+  },
+  {
+    id: 'MAT-2025-01',
+    period: '2025',
+    name: '2025 年度双重重要性议题分析归档',
+    topics: ['E1', 'E2', 'E3', 'S1', 'S2', 'S3', 'G1', 'G2']
+  }
+];
+
 export const STATIC_FAQ = [
   {
     q: '办公区与生产车间共用电表如何分摊？',

@@ -1852,7 +1852,8 @@ table.cloud-table.single-line .sticky-col-left {
   box-shadow: 4px 0 10px -4px rgba(4, 37, 43, 0.08);
 }
 
-table.cloud-table.single-line thead th.sticky-col-left {
+table.cloud-table.single-line thead th.sticky-col-left,
+table.cloud-table.single-line thead th.sticky-col-name {
   z-index: 25;
   overflow: visible;
   background: var(--bg-table-head);

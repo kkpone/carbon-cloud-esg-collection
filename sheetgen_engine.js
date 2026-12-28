@@ -333,10 +333,46 @@ export function ensureSheetGenInitialized(state) {
   return state.sheetGen;
 }
 
+// 根据当前活跃收资表显式绑定的 systemId 获取对应指标体系的数据（支持跨体系全局管理且不串台）
+export function getSheetGenLinkedSystemInfo(state) {
+  const plans = state.sheetPlans || [];
+  const activePlan = plans.find(p => p.id === state.activeSheetPlanId) || plans[0] || null;
+  const systems = state.indicatorSystems || [];
+  const linkedSysId = activePlan?.systemId || state.activeSystemId || systems[0]?.id || null;
+  const linkedSys = systems.find(s => s.id === linkedSysId) || systems[0] || null;
+  const isCurrentActive = !linkedSys || linkedSys.id === state.activeSystemId;
+  const companyIndicators = isCurrentActive
+    ? (state.companyIndicators || [])
+    : (linkedSys?.data?.companyIndicators || []);
+  const customDatapoints = isCurrentActive
+    ? (state.customDatapoints || [])
+    : (linkedSys?.data?.customDatapoints || []);
+  const indicatorOverrides = isCurrentActive
+    ? (state.indicatorOverrides || {})
+    : (linkedSys?.data?.indicatorOverrides || {});
+  const activeCodes = companyIndicators.filter(code => {
+    const custom = customDatapoints.find(d => d.dpCode === code);
+    const base = custom || MASTER_DATAPOINTS.find(d => d.dpCode === code);
+    const ov = indicatorOverrides[code];
+    const eff = ov ? { ...(base || {}), ...ov } : (base || {});
+    return eff.disclose !== false;
+  });
+  return {
+    activePlan,
+    linkedSys,
+    isCurrentActive,
+    companyIndicators,
+    customDatapoints,
+    indicatorOverrides,
+    activeCodes
+  };
+}
+
 // 内部核心算法：根据当前配置纯函数式生成 rows 与 deptSheets（可同时用于实时预估和正式生成）
 export function computeSheetGenerationResult(state, forceAiAvailable = null) {
   const sg = ensureSheetGenInitialized(state);
   const cfg = sg.config;
+  const linked = getSheetGenLinkedSystemInfo(state);
   const aiAvailable = forceAiAvailable !== null
     ? forceAiAvailable
     : (state.ui?.aiEnabled !== false && state.ui?.viewState !== 'error_ai');
@@ -349,13 +385,20 @@ export function computeSheetGenerationResult(state, forceAiAvailable = null) {
   const activeDeptIds = new Set(activeDepts.map(d => d.id));
   const histMap = new Map((cfg.historyRecords || []).map(h => [h.dpCode, h]));
 
-  // 1. 裁剪合规指标底盘（L1 确定性规则，默认严格基于已有企业指标体系）
-  const customDps = state.customDatapoints || [];
+  const resolveLinkedDp = (code) => {
+    const custom = linked.customDatapoints.find(d => d.dpCode === code);
+    const base = custom || MASTER_DATAPOINTS.find(d => d.dpCode === code) || getEffectiveDp(state, code);
+    const ov = linked.indicatorOverrides[code];
+    return ov ? { ...base, ...ov } : base;
+  };
+
+  // 1. 裁剪合规指标底盘（L1 确定性规则，默认严格基于所关联指标体系）
+  const customDps = linked.customDatapoints || [];
   let candidateDps = [];
 
   if (cfg.scopeMode === 'COMPANY_INDICATORS') {
-    candidateDps = (state.companyIndicators || [])
-      .map(code => getEffectiveDp(state, code))
+    candidateDps = linked.companyIndicators
+      .map(code => resolveLinkedDp(code))
       .filter(d => {
         if (d.disclose === false) return false;
         const l2 = d.level2Id || d.topicId || 'E1';
@@ -363,7 +406,7 @@ export function computeSheetGenerationResult(state, forceAiAvailable = null) {
       });
   } else {
     const pool = [...MASTER_DATAPOINTS, ...customDps];
-    const coreSet = new Set([...CORE_ESSENTIAL_CODES, ...(state.companyIndicators || [])]);
+    const coreSet = new Set([...CORE_ESSENTIAL_CODES, ...linked.companyIndicators]);
     candidateDps = pool.filter(dp => {
       if (dp.disclose === false) return false;
       const l2 = dp.level2Id || dp.topicId || 'E1';

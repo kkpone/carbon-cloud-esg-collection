@@ -24,7 +24,7 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-action="nav-menu"][data-menu="sheetgen"]').click();
     const noIndGuard = await page.locator('[data-testid="empty-sheetgen-no-indicators"]').count();
     assert('尚未建立企业指标体系时，AI 收资表生成前置拦截并引导前往指标体系管理', noIndGuard === 1, 'noIndGuard=' + noIndGuard);
-    await page.locator('[data-testid="empty-sheetgen-no-indicators"] [data-action="go-route-indicators"]').click();
+    await page.locator('[data-testid="empty-sheetgen-no-indicators"] .btn-primary').click();
 
     // 校验已移除「标准与边界」按钮，且未做阶段一/二点击「AI 一键生成指标体系」弹出合规/评级选择窗
     const hasFwBtn = await page.locator('[data-action="open-framework-modal"]').count();
@@ -259,7 +259,14 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-action="picker-set-match-mode"][data-val="AND"]').click();
     const interCnt = await page.locator('.catalog-table-wrap tbody tr[data-level="5"]').count();
     assert('选配中心支持左侧多选标准并支持并集去重与交集筛选', unionCnt > issbCnt && interCnt > 0 && interCnt < unionCnt, JSON.stringify({ issbCnt, unionCnt, interCnt }));
-    await page.screenshot({ path: path.join(outDir, '13_catalog_multi_select.png') });
+    // 校验选配中心表头漏斗筛选（指标性质=定量）
+    await page.locator('[data-testid="cat-th-filter-sheet"]').click();
+    await page.waitForSelector('[data-testid="cat-popover-sheet"]');
+    await page.locator('[data-action="catf-set-sheet"][data-val="QUANT"]').check();
+    const catQuantCnt = await page.locator('.catalog-table-wrap tbody tr[data-level="5"]').count();
+    await page.screenshot({ path: path.join(outDir, '20_catalog_header_filter.png') });
+    await page.locator('[data-action="close-cat-col-filter"]').click();
+    assert('选配中心右侧表头支持碳云漏斗筛选（指标性质=定量）', catQuantCnt > 0 && catQuantCnt < interCnt, JSON.stringify({ interCnt, catQuantCnt }));
     await page.locator('[data-action="close-indicator-catalog"]').first().click();
 
     // 14. 加载完整演示数据后，任务下发页预置未分派 + 已分派待下发三态指标
@@ -291,8 +298,12 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-testid="btn-add-system"]').click();
     await page.waitForSelector('[data-testid="modal-indicator-system"]');
     const hasInitMode = await page.locator('#sys-init-mode').count();
-    assert('新增指标体系弹窗已移除「初始化方式」字段', hasInitMode === 0, 'hasInitMode=' + hasInitMode);
+    const hasResearchSelect = await page.locator('#sys-research-id').count();
+    const hasMatSelect = await page.locator('#sys-materiality-id').count();
+    assert('新增指标体系弹窗含「关联调研访谈」「关联重要性议题分析」且已移除初始化方式', hasInitMode === 0 && hasResearchSelect === 1 && hasMatSelect === 1, 'ok');
     await page.fill('#sys-name', 'EcoVadis 专项评估体系');
+    await page.selectOption('#sys-research-id', 'RES-2026-EU');
+    await page.selectOption('#sys-materiality-id', 'MAT-2026-CLIMATE');
     await page.screenshot({ path: path.join(outDir, '18_add_indicator_system.png') });
     await page.locator('[data-testid="btn-confirm-save-system"]').click();
     const sysCountAfterAdd = await page.locator('[data-testid="select-indicator-system"] option').count();
@@ -313,6 +324,29 @@ fs.mkdirSync(outDir, { recursive: true });
     const quantFilteredCnt = await page.locator('tr[data-level="5"]').count();
     await page.locator('[data-action="close-col-filter"]').click();
     assert('指标体系表拆分为「指标性质」与「单位」两列并支持碳云表头漏斗筛选', splitColsOk && quantFilteredCnt > 0 && quantFilteredCnt < 16, JSON.stringify({ thTexts: thTexts.slice(0, 6), quantFilteredCnt }));
+
+    // 18. 校验 AI 收资表全局管理 + 显式必填关联指标体系（跨体系实时切换零绕路）
+    await page.locator('[data-action="nav-menu"][data-menu="sheetgen"]').click();
+    const spBefore = await page.locator('[data-testid="select-sheet-plan"] option').count();
+    await page.locator('[data-testid="btn-add-sheet-plan"]').click();
+    await page.waitForSelector('[data-testid="modal-sheet-plan"]');
+    await page.selectOption('#sp-year', '2027');
+    await page.fill('#sp-name', '2027 欧盟出口专项收资表');
+    await page.selectOption('#sp-system-id', 'SYS-CSRD');
+    await page.screenshot({ path: path.join(outDir, '21_add_sheet_plan_linked_sys.png') });
+    await page.locator('[data-testid="btn-confirm-save-sheet-plan"]').click();
+    const spAfterAdd = await page.locator('[data-testid="select-sheet-plan"] option').count();
+    const linkedBadge = await page.locator('[data-testid="badge-linked-system"]').textContent();
+    await page.screenshot({ path: path.join(outDir, '22_sheetgen_linked_csrd.png') });
+    assert('AI 收资表支持显式关联指定指标体系（SYS-CSRD），页头直显归属且底盘自动联动(6项)', spAfterAdd === spBefore + 1 && linkedBadge.includes('欧盟 CSRD') && linkedBadge.includes('（6）'), JSON.stringify({ spBefore, spAfterAdd, linkedBadge }));
+    await page.locator('[data-testid="btn-edit-sheet-plan"]').click();
+    await page.fill('#sp-name', '2027 欧盟正式收资表');
+    await page.locator('[data-testid="btn-confirm-save-sheet-plan"]').click();
+    await page.locator('[data-testid="btn-delete-sheet-plan"]').click();
+    await page.waitForSelector('[data-testid="modal-delete-sheet-plan"]');
+    await page.locator('[data-testid="btn-confirm-delete-sheet-plan"]').click();
+    const spAfterDel = await page.locator('[data-testid="select-sheet-plan"] option').count();
+    assert('AI 收资表支持按年度/版本编辑与安全删除', spAfterDel === spBefore, JSON.stringify({ spBefore, spAfterDel }));
 
     assert('全程零控制台与运行时 JS 报错', errs.length === 0, errs.join(' | '));
 

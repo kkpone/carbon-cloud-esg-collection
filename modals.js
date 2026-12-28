@@ -1,4 +1,4 @@
-import { FRAMEWORKS, FRAMEWORK_GROUPS, MASTER_DATAPOINTS, AGG_RULE_OPTIONS, STANDARD_CATALOG, RATING_SYSTEMS, INDUSTRY_CATALOG, BOSS_INDICATOR_ENUMS, dpMatchesFrameworkCode, dpMatchesIndustryCode } from './data.js';
+import { FRAMEWORKS, FRAMEWORK_GROUPS, MASTER_DATAPOINTS, AGG_RULE_OPTIONS, STANDARD_CATALOG, RATING_SYSTEMS, INDUSTRY_CATALOG, BOSS_INDICATOR_ENUMS, UPSTREAM_RESEARCH_PROJECTS, UPSTREAM_MATERIALITY_ANALYSES, dpMatchesFrameworkCode, dpMatchesIndustryCode } from './data.js';
 import { getMasterDp, getEffectiveDp, getEffectiveAggRule, computeGroupLedger, getLeafEntries, computeDispatchPreview, buildTaskVarContext, getDefaultCustomFormula, evaluateCustomFormula } from './engine.js';
 import { MATERIALITY_TOPIC_META, CORE_ESSENTIAL_CODES } from './sheetgen_engine.js';
 import { esc } from './views.js';
@@ -48,6 +48,8 @@ export function renderActiveDialog(state) {
     case 'ai_gen_indicators': return renderAiGenIndicatorsModal(state);
     case 'system_modal': return renderSystemModal(state, modal.mode);
     case 'system_delete': return renderSystemDeleteModal(state);
+    case 'sheet_plan_modal': return renderSheetPlanModal(state, modal.mode);
+    case 'sheet_plan_delete': return renderSheetPlanDeleteModal(state);
     default: return '';
   }
 }
@@ -1602,6 +1604,8 @@ function renderSystemModal(state, mode = 'add') {
   const activeSys = (state.indicatorSystems || []).find(s => s.id === state.activeSystemId);
   const periodVal = isEdit && activeSys ? activeSys.period : (state.batch?.reportYear || '2026');
   const nameVal = isEdit && activeSys ? activeSys.name : '';
+  const researchId = isEdit && activeSys ? (activeSys.researchProjectId || '') : '';
+  const materialityId = isEdit && activeSys ? (activeSys.materialityAnalysisId || '') : '';
 
   return '<div class="overlay center" data-action="close-modal-backdrop">' +
     '<div class="modal" data-testid="modal-indicator-system">' +
@@ -1621,6 +1625,20 @@ function renderSystemModal(state, mode = 'add') {
             '<label class="form-label required">指标体系名称</label>' +
             '<input class="input" id="sys-name" value="' + esc(nameVal) + '" placeholder="例如：欧盟 CSRD 专项指标体系" />' +
           '</div>' +
+          '<div class="form-item full">' +
+            '<label class="form-label">关联调研访谈</label>' +
+            '<select class="select" id="sys-research-id">' +
+              '<option value="">不关联</option>' +
+              UPSTREAM_RESEARCH_PROJECTS.map(p => '<option value="' + esc(p.id) + '" ' + (researchId === p.id ? 'selected' : '') + '>' + esc(p.name) + '</option>').join('') +
+            '</select>' +
+          '</div>' +
+          '<div class="form-item full">' +
+            '<label class="form-label">关联重要性议题分析</label>' +
+            '<select class="select" id="sys-materiality-id">' +
+              '<option value="">不关联</option>' +
+              UPSTREAM_MATERIALITY_ANALYSES.map(m => '<option value="' + esc(m.id) + '" ' + (materialityId === m.id ? 'selected' : '') + '>' + esc(m.name) + '</option>').join('') +
+            '</select>' +
+          '</div>' +
         '</div>' +
       '</div>' +
       '<div class="dialog-foot">' +
@@ -1636,19 +1654,91 @@ function renderSystemDeleteModal(state) {
   if (!activeSys) return '';
   const indCnt = (state.companyIndicators || []).length;
   const pkgCnt = (state.packages || []).length;
+  const linkedPlanCnt = (state.sheetPlans || []).filter(p => p.systemId === activeSys.id).length;
   return '<div class="overlay center" data-action="close-modal-backdrop">' +
-    '<div class="modal" style="width:440px;" data-testid="modal-delete-system">' +
+    '<div class="modal" style="width:450px;" data-testid="modal-delete-system">' +
       '<div class="dialog-head">' +
         '<div class="dialog-title">确认删除指标体系</div>' +
         '<button class="btn-link" data-action="close-modal">✕</button>' +
       '</div>' +
       '<div class="dialog-body stack" style="gap:10px;">' +
         '<div style="font-size:13.5px;line-height:1.6;">确认删除指标体系 <strong>' + esc(activeSys.period + ' - ' + activeSys.name) + '</strong>？</div>' +
-        '<div class="col-label">该体系下含 ' + indCnt + ' 项指标、' + pkgCnt + ' 个填报任务包，删除后不可恢复。</div>' +
+        '<div class="col-label">该体系下含 ' + indCnt + ' 项指标、' + pkgCnt + ' 个填报任务包' + (linkedPlanCnt > 0 ? '，以及 ' + linkedPlanCnt + ' 份关联的 AI 收资表将一并清理' : '') + '，删除后不可恢复。</div>' +
       '</div>' +
       '<div class="dialog-foot">' +
         '<button class="btn" data-action="close-modal">取消</button>' +
         '<button class="btn btn-danger" data-action="confirm-delete-system" data-testid="btn-confirm-delete-system">确认删除</button>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderSheetPlanModal(state, mode = 'add') {
+  const isEdit = mode === 'edit';
+  const activePlan = (state.sheetPlans || []).find(p => p.id === state.activeSheetPlanId);
+  const yearVal = isEdit && activePlan ? activePlan.year : (state.batch?.reportYear || '2026');
+  const nameVal = isEdit && activePlan ? activePlan.name : '';
+  const systems = state.indicatorSystems || [];
+  const defaultSysId = isEdit && activePlan
+    ? (activePlan.systemId || systems[0]?.id || '')
+    : (state.activeSystemId || systems[0]?.id || '');
+
+  return '<div class="overlay center" data-action="close-modal-backdrop">' +
+    '<div class="modal" data-testid="modal-sheet-plan">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">' + (isEdit ? '编辑收资表' : '新增收资表') + '</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body">' +
+        '<div class="form-grid">' +
+          '<div class="form-item">' +
+            '<label class="form-label required">适用年度</label>' +
+            '<select class="select" id="sp-year">' +
+              ['2027', '2026', '2025', '2024'].map(y => '<option value="' + y + '" ' + (String(yearVal) === y ? 'selected' : '') + '>' + y + '</option>').join('') +
+            '</select>' +
+          '</div>' +
+          '<div class="form-item">' +
+            '<label class="form-label required">收资表名称</label>' +
+            '<input class="input" id="sp-name" value="' + esc(nameVal) + '" placeholder="例如：2027 年度正式收资表" />' +
+          '</div>' +
+          '<div class="form-item full">' +
+            '<label class="form-label required">关联指标体系</label>' +
+            '<select class="select" id="sp-system-id">' +
+              systems.map(s => {
+                const cnt = s.id === state.activeSystemId
+                  ? (state.companyIndicators || []).length
+                  : (s.data?.companyIndicators || []).length;
+                return '<option value="' + esc(s.id) + '" ' + (s.id === defaultSysId ? 'selected' : '') + '>' + esc(s.period + ' - ' + s.name + '（' + cnt + ' 项指标）') + '</option>';
+              }).join('') +
+            '</select>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="dialog-foot">' +
+        '<button class="btn" data-action="close-modal">取消</button>' +
+        '<button class="btn btn-primary" data-action="confirm-save-sheet-plan" data-mode="' + esc(mode) + '" data-testid="btn-confirm-save-sheet-plan">' + (isEdit ? '保存' : '确定新增') + '</button>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderSheetPlanDeleteModal(state) {
+  const activePlan = (state.sheetPlans || []).find(p => p.id === state.activeSheetPlanId);
+  if (!activePlan) return '';
+  const dsCnt = (state.sheetGen?.deptSheets || []).length;
+  return '<div class="overlay center" data-action="close-modal-backdrop">' +
+    '<div class="modal" style="width:440px;" data-testid="modal-delete-sheet-plan">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">确认删除收资表</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body stack" style="gap:10px;">' +
+        '<div style="font-size:13.5px;line-height:1.6;">确认删除收资表 <strong>' + esc(activePlan.year + ' - ' + activePlan.name) + '</strong>？</div>' +
+        '<div class="col-label">包含 ' + dsCnt + ' 份分部门收资表及历史版本记录，删除后不可恢复（不影响已同步至路径二的在线任务）。</div>' +
+      '</div>' +
+      '<div class="dialog-foot">' +
+        '<button class="btn" data-action="close-modal">取消</button>' +
+        '<button class="btn btn-danger" data-action="confirm-delete-sheet-plan" data-testid="btn-confirm-delete-sheet-plan">确认删除</button>' +
       '</div>' +
     '</div>' +
   '</div>';

@@ -1,4 +1,4 @@
-import { createPresetState, createBlankState, MASTER_DATAPOINTS, BOSS_INDICATOR_ENUMS, STANDARD_CATALOG, RATING_SYSTEMS, FRAMEWORKS } from './data.js';
+import { createPresetState, createBlankState, MASTER_DATAPOINTS, BOSS_INDICATOR_ENUMS, STANDARD_CATALOG, RATING_SYSTEMS, FRAMEWORKS, UPSTREAM_RESEARCH_PROJECTS, UPSTREAM_MATERIALITY_ANALYSES } from './data.js';
 import {
   getMasterDp,
   getEffectiveDp,
@@ -146,6 +146,8 @@ function initState(scale, blank = false) {
         selectedRatings: [],
         selectedIndustries: [],
         matchMode: 'OR',
+        pillar: 'ALL',
+        topic: 'ALL',
         sheet: 'ALL',
         onlyUnadded: false,
         keyword: ''
@@ -153,6 +155,7 @@ function initState(scale, blank = false) {
       addPickerSelected: [],
       catalogOpenGroups: ['regulatory', 'disclosure', 'rating', 'industry'],
       catalogCollapsedNodes: [],
+      openCatColFilter: null,
       sheetGenStep: blank ? 'config' : 'review',
       sheetGenDeptId: null,
       sheetGenSheetKey: null,
@@ -243,8 +246,6 @@ function applySystemDataToState(st, sys) {
     st.entries = [];
     st.evidences = [];
     st.snapshots = [];
-    st.sheetGen = null;
-    ensureSheetGenInitialized(st);
     return;
   }
   const d = sys.data;
@@ -262,18 +263,18 @@ function applySystemDataToState(st, sys) {
   st.entries = cloneJson(d.entries || []);
   st.evidences = cloneJson(d.evidences || []);
   st.snapshots = cloneJson(d.snapshots || []);
-  st.sheetGen = d.sheetGen ? cloneJson(d.sheetGen) : null;
-  ensureSheetGenInitialized(st);
+  st.upstreamReady = !!(sys.researchProjectId || sys.materialityAnalysisId);
   st.ui.selectedPackageId = st.packages[0]?.id || null;
   st.ui.activeEntryId = st.entries[0]?.id || null;
-  st.ui.sheetGenSheetKey = st.sheetGen.deptSheets?.[0]?.sheetKey || null;
-  st.ui.sheetGenStep = (st.sheetGen.status === 'READY' && st.sheetGen.rows?.length > 0) ? 'review' : 'config';
   expandAllTreeNodes(st);
 }
 
 function saveActiveSystemSnapshot(st) {
+  saveActiveSheetPlanSnapshot(st);
   const cur = (st.indicatorSystems || []).find(s => s.id === st.activeSystemId);
-  if (cur) cur.data = captureCurrentSystemData(st);
+  if (cur) {
+    cur.data = captureCurrentSystemData(st);
+  }
 }
 
 function initIndicatorSystems(st, blank) {
@@ -282,6 +283,8 @@ function initIndicatorSystems(st, blank) {
     id: 'SYS-MAIN',
     period: year,
     name: blank ? '年度 ESG 指标体系' : '年度综合披露指标体系',
+    researchProjectId: blank ? '' : 'RES-2026-01',
+    materialityAnalysisId: blank ? '' : 'MAT-2026-01',
     data: captureCurrentSystemData(st)
   };
   st.indicatorSystems = [mainSys];
@@ -290,6 +293,8 @@ function initIndicatorSystems(st, blank) {
       id: 'SYS-CSRD',
       period: year,
       name: '欧盟 CSRD 出口专项指标体系',
+      researchProjectId: 'RES-2026-EU',
+      materialityAnalysisId: 'MAT-2026-CLIMATE',
       data: {
         companyIndicators: ['E1.1.1-01', 'E1.2.1-01', 'E1.2.2-01', 'E1.3.1-01', 'E3.1.2-06', 'S2.1.1-01'],
         customDatapoints: [],
@@ -309,6 +314,58 @@ function initIndicatorSystems(st, blank) {
     });
   }
   st.activeSystemId = mainSys.id;
+  st.upstreamReady = !!(mainSys.researchProjectId || mainSys.materialityAnalysisId);
+  initSheetPlansForState(st, blank);
+}
+
+function initSheetPlansForState(st, blank) {
+  const year = st.batch?.reportYear || '2026';
+  const mainPlan = {
+    id: 'SP-' + year + '-MAIN',
+    year,
+    name: '年度正式收资表',
+    systemId: 'SYS-MAIN',
+    sheetGen: cloneJson(st.sheetGen)
+  };
+  st.sheetPlans = [mainPlan];
+  if (!blank) {
+    st.sheetPlans.push(
+      {
+        id: 'SP-2026-CSRD',
+        year: '2026',
+        name: '欧盟 CSRD 出口专项收资表',
+        systemId: 'SYS-CSRD',
+        sheetGen: null
+      },
+      {
+        id: 'SP-2025-ARCH',
+        year: '2025',
+        name: '上年度收资表归档',
+        systemId: 'SYS-MAIN',
+        sheetGen: null
+      }
+    );
+  }
+  st.activeSheetPlanId = mainPlan.id;
+}
+
+function saveActiveSheetPlanSnapshot(st) {
+  const cur = (st.sheetPlans || []).find(p => p.id === st.activeSheetPlanId);
+  if (cur) cur.sheetGen = cloneJson(st.sheetGen);
+}
+
+function applySheetPlanToState(st, plan) {
+  if (!plan) {
+    st.sheetGen = null;
+    ensureSheetGenInitialized(st);
+    st.ui.sheetGenStep = 'config';
+    st.ui.sheetGenSheetKey = null;
+    return;
+  }
+  st.sheetGen = plan.sheetGen ? cloneJson(plan.sheetGen) : null;
+  ensureSheetGenInitialized(st);
+  st.ui.sheetGenSheetKey = st.sheetGen.deptSheets?.[0]?.sheetKey || null;
+  st.ui.sheetGenStep = (st.sheetGen.status === 'READY' && st.sheetGen.rows?.length > 0) ? 'review' : 'config';
 }
 
 function showToast(msg, type = 'default') {
@@ -417,8 +474,9 @@ function render() {
   '</div>' + renderActiveDialog(state);
 }
 document.addEventListener('click', (ev) => {
-  if (state.ui.openColFilter && !ev.target.closest('.th-filter-wrap')) {
+  if ((state.ui.openColFilter || state.ui.openCatColFilter) && !ev.target.closest('.th-filter-wrap')) {
     state.ui.openColFilter = null;
+    state.ui.openCatColFilter = null;
     if (!ev.target.closest('[data-action]')) { render(); return; }
   }
   const target = ev.target.closest('[data-action]');
@@ -531,6 +589,99 @@ document.addEventListener('click', (ev) => {
       render();
       break;
     }
+    case 'toggle-cat-col-filter': {
+      const col = target.dataset.col;
+      state.ui.openCatColFilter = state.ui.openCatColFilter === col ? null : col;
+      render();
+      break;
+    }
+    case 'close-cat-col-filter':
+      state.ui.openCatColFilter = null;
+      render();
+      break;
+    case 'clear-cat-col-filter': {
+      const col = target.dataset.col;
+      const pf = state.ui.addPickerFilter;
+      if (col === 'name') { pf.pillar = 'ALL'; pf.topic = 'ALL'; }
+      else if (col === 'sheet') pf.sheet = 'ALL';
+      else if (col === 'standard') pf.selectedStandards = [];
+      else if (col === 'rating') pf.selectedRatings = [];
+      else if (col === 'industry') pf.selectedIndustries = [];
+      state.ui.openCatColFilter = null;
+      render();
+      break;
+    }
+    case 'open-sheet-plan-modal':
+      state.ui.modal = { type: 'sheet_plan_modal', mode: target.dataset.mode || 'add' };
+      render();
+      break;
+    case 'confirm-save-sheet-plan': {
+      const mode = target.dataset.mode || 'add';
+      const year = (document.getElementById('sp-year')?.value || '2026').trim();
+      const name = (document.getElementById('sp-name')?.value || '').trim();
+      const systemId = document.getElementById('sp-system-id')?.value || state.activeSystemId || state.indicatorSystems?.[0]?.id || '';
+      if (!name) { showToast('请输入收资表名称', 'danger'); return; }
+      if (!systemId) { showToast('请选择关联的指标体系', 'danger'); return; }
+      state.sheetPlans = state.sheetPlans || [];
+      if (mode === 'edit') {
+        const cur = state.sheetPlans.find(p => p.id === state.activeSheetPlanId);
+        if (!cur) return;
+        const dup = state.sheetPlans.some(p => p.id !== cur.id && p.year === year && p.name === name);
+        if (dup) { showToast('同年度下已存在同名收资表', 'danger'); return; }
+        const sysChanged = cur.systemId !== systemId;
+        cur.year = year;
+        cur.name = name;
+        cur.systemId = systemId;
+        if (sysChanged) state.ui.sheetGenStep = 'config';
+        state.ui.modal = null;
+        showToast('已更新收资表「' + year + ' - ' + name + '」', 'success');
+        render();
+        break;
+      }
+      const dup = state.sheetPlans.some(p => p.year === year && p.name === name);
+      if (dup) { showToast('同年度下已存在同名收资表', 'danger'); return; }
+      saveActiveSheetPlanSnapshot(state);
+      const newPlan = { id: 'SP-' + Date.now(), year, name, systemId, sheetGen: null };
+      state.sheetPlans.push(newPlan);
+      state.activeSheetPlanId = newPlan.id;
+      applySheetPlanToState(state, newPlan);
+      state.ui.modal = null;
+      showToast('已新增并切换至收资表「' + year + ' - ' + name + '」', 'success');
+      render();
+      break;
+    }
+    case 'jump-linked-system': {
+      const targetSysId = target.dataset.sys;
+      if (targetSysId && targetSysId !== state.activeSystemId) {
+        saveActiveSystemSnapshot(state);
+        const sys = (state.indicatorSystems || []).find(s => s.id === targetSysId);
+        if (sys) {
+          state.activeSystemId = sys.id;
+          applySystemDataToState(state, sys);
+        }
+      }
+      state.ui.activeMenu = 'indicators';
+      state.ui.indicatorSubPage = 'list';
+      render();
+      break;
+    }
+    case 'open-sheet-plan-delete':
+      if (!state.activeSheetPlanId) break;
+      state.ui.modal = { type: 'sheet_plan_delete' };
+      render();
+      break;
+    case 'confirm-delete-sheet-plan': {
+      const delId = state.activeSheetPlanId;
+      const targetPlan = (state.sheetPlans || []).find(p => p.id === delId);
+      state.sheetPlans = (state.sheetPlans || []).filter(p => p.id !== delId);
+      const nextPlan = state.sheetPlans[0] || null;
+      state.activeSheetPlanId = nextPlan ? nextPlan.id : null;
+      applySheetPlanToState(state, nextPlan);
+      state.ui.modal = null;
+      showToast('已删除收资表「' + (targetPlan ? targetPlan.year + ' - ' + targetPlan.name : '') + '」', 'success');
+      render();
+      break;
+    }
     case 'open-system-modal':
       state.ui.modal = { type: 'system_modal', mode: target.dataset.mode || 'add' };
       render();
@@ -539,6 +690,8 @@ document.addEventListener('click', (ev) => {
       const mode = target.dataset.mode || 'add';
       const period = (document.getElementById('sys-period')?.value || '2026').trim();
       const name = (document.getElementById('sys-name')?.value || '').trim();
+      const researchProjectId = document.getElementById('sys-research-id')?.value || '';
+      const materialityAnalysisId = document.getElementById('sys-materiality-id')?.value || '';
       if (!name) { showToast('请输入指标体系名称', 'danger'); return; }
       state.indicatorSystems = state.indicatorSystems || [];
       if (mode === 'edit') {
@@ -548,7 +701,10 @@ document.addEventListener('click', (ev) => {
         if (dup) { showToast('同周期下已存在同名指标体系', 'danger'); return; }
         cur.period = period;
         cur.name = name;
+        cur.researchProjectId = researchProjectId;
+        cur.materialityAnalysisId = materialityAnalysisId;
         state.batch.reportYear = period;
+        state.upstreamReady = !!(researchProjectId || materialityAnalysisId);
         state.ui.modal = null;
         showToast('已更新指标体系「' + period + ' - ' + name + '」', 'success');
         render();
@@ -561,6 +717,8 @@ document.addEventListener('click', (ev) => {
         id: 'SYS-' + Date.now(),
         period,
         name,
+        researchProjectId,
+        materialityAnalysisId,
         data: {
           companyIndicators: [],
           customDatapoints: [],
@@ -595,6 +753,13 @@ document.addEventListener('click', (ev) => {
       const delId = state.activeSystemId;
       const targetSys = (state.indicatorSystems || []).find(s => s.id === delId);
       state.indicatorSystems = (state.indicatorSystems || []).filter(s => s.id !== delId);
+      // 级联清理绑定至该已删指标体系的收资表，杜绝孤儿数据
+      state.sheetPlans = (state.sheetPlans || []).filter(p => p.systemId !== delId);
+      if (!state.sheetPlans.some(p => p.id === state.activeSheetPlanId)) {
+        const nextPlan = state.sheetPlans[0] || null;
+        state.activeSheetPlanId = nextPlan ? nextPlan.id : null;
+        applySheetPlanToState(state, nextPlan);
+      }
       const nextSys = state.indicatorSystems[0] || null;
       state.activeSystemId = nextSys ? nextSys.id : null;
       applySystemDataToState(state, nextSys);
@@ -985,19 +1150,39 @@ document.addEventListener('click', (ev) => {
       const sg = ensureSheetGenInitialized(state);
       const ds = sg.deptSheets.find(x => x.id === target.dataset.ds);
       if (ds) {
+        const curPlan = (state.sheetPlans || []).find(p => p.id === state.activeSheetPlanId);
+        if (curPlan?.systemId && curPlan.systemId !== state.activeSystemId) {
+          saveActiveSystemSnapshot(state);
+          const targetSys = (state.indicatorSystems || []).find(s => s.id === curPlan.systemId);
+          if (targetSys) {
+            state.activeSystemId = targetSys.id;
+            applySystemDataToState(state, targetSys);
+          }
+        }
         const out = syncSheetGenToPathTwo(state, [ds.sheetKey]);
+        saveActiveSystemSnapshot(state);
         expandAllTreeNodes(state);
-        showToast(`已将「${ds.deptName}」同步至路径二在线任务（新增 ${out.newEntries} 条 / 更新 ${out.updatedEntries} 条）`, 'success');
+        showToast(`已将「${ds.deptName}」同步至所关联指标体系在线任务（新增 ${out.newEntries} 条 / 更新 ${out.updatedEntries} 条）`, 'success');
         render();
       }
       break;
     }
     case 'sync-all-sheets-to-tasks': {
+      const curPlan = (state.sheetPlans || []).find(p => p.id === state.activeSheetPlanId);
+      if (curPlan?.systemId && curPlan.systemId !== state.activeSystemId) {
+        saveActiveSystemSnapshot(state);
+        const targetSys = (state.indicatorSystems || []).find(s => s.id === curPlan.systemId);
+        if (targetSys) {
+          state.activeSystemId = targetSys.id;
+          applySystemDataToState(state, targetSys);
+        }
+      }
       const out = syncSheetGenToPathTwo(state, null);
+      saveActiveSystemSnapshot(state);
       expandAllTreeNodes(state);
       state.ui.activeMenu = 'tasks';
       state.ui.taskSubPage = 'list';
-      showToast(`已将全部 ${out.syncedSheets} 份部门收资表同步至路径二在线任务（新增 ${out.newEntries} 条 / 更新 ${out.updatedEntries} 条）`, 'success');
+      showToast(`已将全部 ${out.syncedSheets} 份收资表同步至所关联指标体系在线任务（新增 ${out.newEntries} 条 / 更新 ${out.updatedEntries} 条）`, 'success');
       render();
       break;
     }
@@ -1271,10 +1456,13 @@ document.addEventListener('click', (ev) => {
         selectedRatings: [],
         selectedIndustries: [],
         matchMode: 'OR',
+        pillar: 'ALL',
+        topic: 'ALL',
         sheet: 'ALL',
         onlyUnadded: false,
         keyword: ''
       };
+      state.ui.openCatColFilter = null;
       render();
       break;
     case 'insert-custom-formula-token': {
@@ -1326,22 +1514,25 @@ document.addEventListener('click', (ev) => {
       break;
     }
     case 'ai-generate-indicators': {
-      const hasUpstream = !!state.upstreamReady;
+      const curSys = (state.indicatorSystems || []).find(s => s.id === state.activeSystemId);
+      const resProj = curSys?.researchProjectId ? UPSTREAM_RESEARCH_PROJECTS.find(p => p.id === curSys.researchProjectId) : null;
+      const matAna = curSys?.materialityAnalysisId ? UPSTREAM_MATERIALITY_ANALYSES.find(m => m.id === curSys.materialityAnalysisId) : null;
+      const hasUpstream = !!(resProj || matAna || state.upstreamReady);
       const stdCodes = new Set(STANDARD_CATALOG.map(s => s.code));
       const ratCodes = new Set(RATING_SYSTEMS.map(r => r.code));
       const fws = state.batch.selectedFrameworks || [];
       const draft = hasUpstream
         ? {
-            standards: fws.filter(c => stdCodes.has(c)),
-            ratings: fws.filter(c => ratCodes.has(c)),
-            industry: state.scale === 'large' ? 'NEW_ENERGY' : 'MFG',
-            topics: ['E1', 'E2', 'E3', 'E4', 'S1', 'S2', 'S3', 'G1', 'G2', 'G3'],
+            standards: resProj ? [...resProj.standards] : fws.filter(c => stdCodes.has(c)),
+            ratings: resProj ? [...resProj.ratings] : fws.filter(c => ratCodes.has(c)),
+            industry: resProj?.industry || 'RT',
+            topics: matAna ? [...matAna.topics] : ['E1', 'E2', 'E3', 'E4', 'S1', 'S2', 'S3', 'G1', 'G2', 'G3'],
             mode: 'CORE'
           }
         : {
             standards: [],
             ratings: [],
-            industry: 'GENERAL',
+            industry: 'ALL',
             topics: [],
             mode: 'CORE'
           };
@@ -2693,6 +2884,48 @@ document.addEventListener('change', (ev) => {
       state.ui.configFilter.disclose = target.dataset.val || 'ALL';
       render();
       break;
+    case 'switch-sheet-plan': {
+      const nextId = target.value;
+      if (nextId === state.activeSheetPlanId) break;
+      saveActiveSheetPlanSnapshot(state);
+      const nextPlan = (state.sheetPlans || []).find(p => p.id === nextId);
+      if (nextPlan) {
+        state.activeSheetPlanId = nextPlan.id;
+        applySheetPlanToState(state, nextPlan);
+        showToast('已切换至收资表「' + nextPlan.year + ' - ' + nextPlan.name + '」', 'success');
+        render();
+      }
+      break;
+    }
+    case 'catf-set-pillar':
+      state.ui.addPickerFilter.pillar = target.dataset.val || 'ALL';
+      render();
+      break;
+    case 'catf-set-sheet':
+      state.ui.addPickerFilter.sheet = target.dataset.val || 'ALL';
+      render();
+      break;
+    case 'catf-toggle-std': {
+      const c = target.dataset.val;
+      const arr = state.ui.addPickerFilter.selectedStandards || [];
+      state.ui.addPickerFilter.selectedStandards = target.checked ? [...new Set([...arr, c])] : arr.filter(x => x !== c);
+      render();
+      break;
+    }
+    case 'catf-toggle-rat': {
+      const c = target.dataset.val;
+      const arr = state.ui.addPickerFilter.selectedRatings || [];
+      state.ui.addPickerFilter.selectedRatings = target.checked ? [...new Set([...arr, c])] : arr.filter(x => x !== c);
+      render();
+      break;
+    }
+    case 'catf-toggle-ind': {
+      const c = target.dataset.val;
+      const arr = state.ui.addPickerFilter.selectedIndustries || [];
+      state.ui.addPickerFilter.selectedIndustries = target.checked ? [...new Set([...arr, c])] : arr.filter(x => x !== c);
+      render();
+      break;
+    }
     case 'switch-indicator-system': {
       const nextId = target.value;
       if (nextId === state.activeSystemId) break;

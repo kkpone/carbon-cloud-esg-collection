@@ -23,7 +23,8 @@ import {
 } from './engine.js';
 import {
   ensureSheetGenInitialized,
-  estimateSheetGenOutput
+  estimateSheetGenOutput,
+  getSheetGenLinkedSystemInfo
 } from './sheetgen_engine.js';
 
 export function esc(str) {
@@ -203,6 +204,8 @@ export function getFilteredCatalogDps(state) {
     }
   }
 
+  if (pf.pillar && pf.pillar !== 'ALL') list = list.filter(d => d.pillar === pf.pillar);
+  if (pf.topic && pf.topic !== 'ALL') list = list.filter(d => (d.level2Id || d.topicId) === pf.topic);
   if (pf.sheet && pf.sheet !== 'ALL') list = list.filter(d => d.sheetType === pf.sheet);
   if (pf.onlyUnadded) list = list.filter(d => !existingCodes.has(d.dpCode));
   if (pf.keyword) {
@@ -455,17 +458,52 @@ function renderIndicatorCatalogView(state) {
   }).join('');
 
   const allCatalogExpanded = collapsedSet.size === 0;
+  const openCatFilter = state.ui.openCatColFilter || null;
+  const catFunnelSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M3 4h18l-7 8.5V19l-4 2v-8.5L3 4z"/></svg>';
+  const renderCatThFilter = (colKey, label, isActive, bodyHtml) =>
+    '<div class="th-filter-wrap">' +
+      '<span>' + label + '</span>' +
+      '<button class="th-filter-btn ' + (isActive ? 'active' : '') + '" title="筛选' + label + '" data-action="toggle-cat-col-filter" data-col="' + colKey + '" data-testid="cat-th-filter-' + colKey + '">' + catFunnelSvg + '</button>' +
+      (openCatFilter === colKey
+        ? '<div class="th-filter-popover" data-testid="cat-popover-' + colKey + '">' +
+            '<div class="th-filter-body">' + bodyHtml + '</div>' +
+            '<div class="th-filter-foot">' +
+              '<button class="btn-link" style="font-size:12px;" data-action="clear-cat-col-filter" data-col="' + colKey + '">重置</button>' +
+              '<button class="btn btn-primary btn-sm" style="height:24px;padding:0 10px;font-size:12px;" data-action="close-cat-col-filter">确定</button>' +
+            '</div>' +
+          '</div>'
+        : '') +
+    '</div>';
+
+  const catNameBody =
+    '<div class="th-filter-sec">ESG 维度</div>' +
+    [['ALL', '全部维度'], ['E', '环境 E'], ['S', '社会 S'], ['G', '治理 G']].map(([v, l]) =>
+      '<label class="th-filter-opt"><input type="radio" name="catf-pillar" ' + ((pf.pillar || 'ALL') === v ? 'checked' : '') + ' data-action="catf-set-pillar" data-val="' + v + '" /><span>' + l + '</span></label>'
+    ).join('');
+  const catSheetBody = [['ALL', '全部'], ['QUANT', '定量'], ['QUAL', '定性']].map(([v, l]) =>
+    '<label class="th-filter-opt"><input type="radio" name="catf-sheet" ' + ((pf.sheet || 'ALL') === v ? 'checked' : '') + ' data-action="catf-set-sheet" data-val="' + v + '" /><span>' + l + '</span></label>'
+  ).join('');
+  const catStdBody = STANDARD_CATALOG.map(s =>
+    '<label class="th-filter-opt"><input type="checkbox" ' + (selStd.includes(s.code) ? 'checked' : '') + ' data-action="catf-toggle-std" data-val="' + esc(s.code) + '" /><span>' + esc(s.shortName || s.name) + '</span></label>'
+  ).join('');
+  const catRatBody = RATING_SYSTEMS.map(r =>
+    '<label class="th-filter-opt"><input type="checkbox" ' + (selRat.includes(r.code) ? 'checked' : '') + ' data-action="catf-toggle-rat" data-val="' + esc(r.code) + '" /><span>' + esc(r.shortName || r.name) + '</span></label>'
+  ).join('');
+  const catIndBody = INDUSTRY_CATALOG.map(i =>
+    '<label class="th-filter-opt"><input type="checkbox" ' + (selInd.includes(i.code) ? 'checked' : '') + ' data-action="catf-toggle-ind" data-val="' + esc(i.code) + '" /><span>' + esc(i.name) + '</span></label>'
+  ).join('');
+
   const tableBody = filtered.length === 0
     ? '<div class="empty-panel" style="padding:44px 16px;"><div class="empty-title">当前筛选条件下无匹配指标</div><button class="btn btn-sm" data-action="picker-reset-filter">重置筛选条件</button></div>'
     : '<div class="table-wrap catalog-table-wrap"><table class="cloud-table single-line"><thead><tr>' +
         '<th class="sticky-col-check" style="width:44px;text-align:center;"><input type="checkbox" ' + (allFilteredChecked ? 'checked' : '') + ' ' + (selectableFiltered.length === 0 ? 'disabled' : '') + ' data-action="picker-toggle-all" aria-label="全选当前列表" /></th>' +
-        '<th class="sticky-col-name" style="min-width:290px;max-width:340px;">指标名称</th>' +
+        '<th class="sticky-col-name" style="min-width:290px;max-width:340px;">' + renderCatThFilter('name', '指标名称', pf.pillar && pf.pillar !== 'ALL', catNameBody) + '</th>' +
         '<th style="width:102px;">编码</th>' +
-        '<th style="width:78px;">指标性质</th>' +
+        '<th style="width:92px;">' + renderCatThFilter('sheet', '指标性质', pf.sheet && pf.sheet !== 'ALL', catSheetBody) + '</th>' +
         '<th style="width:76px;">单位</th>' +
-        '<th style="width:152px;">参考标准</th>' +
-        '<th style="width:136px;">对应评级</th>' +
-        '<th style="width:146px;">适用行业</th>' +
+        '<th style="width:152px;">' + renderCatThFilter('standard', '参考标准', selStd.length > 0, catStdBody) + '</th>' +
+        '<th style="width:136px;">' + renderCatThFilter('rating', '对应评级', selRat.length > 0, catRatBody) + '</th>' +
+        '<th style="width:146px;">' + renderCatThFilter('industry', '适用行业', selInd.length > 0, catIndBody) + '</th>' +
       '</tr></thead><tbody>' + treeRowsHtml + '</tbody></table></div>';
 
   const mainPane = '<section class="catalog-main-pane">' +
@@ -487,13 +525,10 @@ function renderIndicatorCatalogView(state) {
     '</div>' +
     '<div class="catalog-filter-row">' +
       '<input class="input sm" style="flex:1.2;min-width:180px;" placeholder="搜索指标名称、编码、条款或议题" value="' + esc(pf.keyword) + '" data-action="picker-keyword" />' +
-      '<select class="select sm" style="width:118px;" id="picker-sheet" data-action="picker-filter-sheet" aria-label="按指标类型筛选">' +
-        '<option value="ALL" ' + ((pf.sheet || 'ALL') === 'ALL' ? 'selected' : '') + '>全部类型</option>' +
-        '<option value="QUANT" ' + (pf.sheet === 'QUANT' ? 'selected' : '') + '>定量指标</option>' +
-        '<option value="QUAL" ' + (pf.sheet === 'QUAL' ? 'selected' : '') + '>定性指标</option>' +
-      '</select>' +
+      (pf.pillar && pf.pillar !== 'ALL' ? '<span class="cloud-tag" style="gap:4px;">维度:' + esc(pf.pillar) + '<button class="btn-link" style="font-size:11px;padding:0 2px;" data-action="clear-cat-col-filter" data-col="name">×</button></span>' : '') +
+      (pf.sheet && pf.sheet !== 'ALL' ? '<span class="cloud-tag" style="gap:4px;">' + (pf.sheet === 'QUANT' ? '定量' : '定性') + '<button class="btn-link" style="font-size:11px;padding:0 2px;" data-action="clear-cat-col-filter" data-col="sheet">×</button></span>' : '') +
       '<label class="catalog-check-toggle"><input type="checkbox" ' + (pf.onlyUnadded ? 'checked' : '') + ' data-action="picker-toggle-unadded" /><span>仅看未添加</span></label>' +
-      (hasSubFilters ? '<button class="btn-link" data-action="picker-reset-filter">重置</button>' : '') +
+      (hasSubFilters || (pf.pillar && pf.pillar !== 'ALL') ? '<button class="btn-link" data-action="picker-reset-filter">重置</button>' : '') +
       '<button class="btn btn-sm" style="margin-left:auto;" data-action="picker-toggle-expand-all" data-nodes="' + esc(allTreeNodeKeys.join(',')) + '">' + (allCatalogExpanded ? '全部折叠' : '全部展开') + '</button>' +
     '</div>' +
     tableBody +
@@ -1483,9 +1518,15 @@ export function renderSheetGenView(state) {
   const cfg = sg.config;
   const aiAvailable = state.ui.aiEnabled && state.ui.viewState !== 'error_ai';
   const guard = renderStateGuard(state, 'sheetgen');
-  const activeCompanyInds = (state.companyIndicators || []).filter(c => getEffectiveDp(state, c).disclose !== false);
+  const linked = getSheetGenLinkedSystemInfo(state);
+  const activeCompanyInds = linked.activeCodes;
   const hasBaseIndicators = activeCompanyInds.length > 0;
-  const isGenerated = hasBaseIndicators && sg.status === 'READY' && (sg.rows || []).length > 0;
+  const sheetPlans = state.sheetPlans || [];
+  const activePlan = linked.activePlan;
+  const linkedSys = linked.linkedSys;
+  const hasAnySystem = (state.indicatorSystems || []).length > 0;
+  const hasPlan = !!activePlan;
+  const isGenerated = hasBaseIndicators && hasPlan && sg.status === 'READY' && (sg.rows || []).length > 0;
   const activeStep = (!isGenerated && state.ui.sheetGenStep !== 'config')
     ? 'config'
     : (state.ui.sheetGenStep || (isGenerated ? 'review' : 'config'));
@@ -1496,29 +1537,60 @@ export function renderSheetGenView(state) {
   const syncedCount = (sg.deptSheets || []).filter(d => d.syncedToTask).length;
 
   const headerHtml = '<div class="page-header">' +
-    '<div class="page-header-left">' +
-      '<span class="page-title">AI 收资表生成</span>' +
-      (!aiAvailable ? '<span class="pill-status pill-neutral">规则模式</span>' : '') +
-      (isGenerated ? '<button class="btn btn-sm" data-action="open-sheet-versions">' + esc(sg.version) + '</button>' : '') +
+    '<div class="page-header-left" style="min-width:0;flex-wrap:nowrap;">' +
+      (hasPlan
+        ? '<select class="select" style="width:210px;font-weight:500;flex-shrink:0;" data-action="switch-sheet-plan" data-testid="select-sheet-plan">' +
+            sheetPlans.map(p => '<option value="' + esc(p.id) + '" ' + (p.id === activePlan.id ? 'selected' : '') + '>' + esc(p.year + ' - ' + p.name) + '</option>').join('') +
+          '</select>' +
+          '<div class="sys-op-group" style="flex-shrink:0;">' +
+            '<button class="sys-icon-btn" title="编辑当前收资表" data-action="open-sheet-plan-modal" data-mode="edit" data-testid="btn-edit-sheet-plan"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>' +
+            '<button class="sys-icon-btn" title="新增收资表" data-action="open-sheet-plan-modal" data-mode="add" data-testid="btn-add-sheet-plan"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
+            '<button class="sys-icon-btn danger" title="删除当前收资表" data-action="open-sheet-plan-delete" data-testid="btn-delete-sheet-plan"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>' +
+          '</div>' +
+          (linkedSys ? '<button class="cloud-tag" style="cursor:pointer;max-width:215px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;" title="关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name + '（' + activeCompanyInds.length + '项）') + '" data-action="jump-linked-system" data-sys="' + esc(linkedSys.id) + '" data-testid="badge-linked-system">关联体系：' + esc(linkedSys.name) + '（' + activeCompanyInds.length + '）</button>' : '') +
+          (!aiAvailable ? '<span class="pill-status pill-neutral">规则</span>' : '') +
+          (isGenerated ? '<button class="btn btn-sm" style="flex-shrink:0;" data-action="open-sheet-versions">' + esc(sg.version) + '</button>' : '')
+        : '<span class="page-title">AI 收资表生成</span>') +
     '</div>' +
-    (guard || !hasBaseIndicators ? '' : (
-      '<div class="inline-gap">' +
+    (guard || !hasBaseIndicators || !hasPlan ? '' : (
+      '<div class="inline-gap" style="flex-wrap:nowrap;flex-shrink:0;">' +
         '<button class="btn" data-action="open-sheet-qa">口径问答</button>' +
-        (isGenerated ? '<button class="btn" data-action="export-all-sheets-zip" data-testid="btn-export-all-zip">导出全部 (.zip)</button>' : '') +
-        (isGenerated ? '<button class="btn btn-primary" data-action="sync-all-sheets-to-tasks" data-testid="btn-sync-all-tasks">同步在线任务</button>' : '') +
+        (isGenerated ? '<button class="btn" data-action="export-all-sheets-zip" data-testid="btn-export-all-zip">导出(.zip)</button>' : '') +
+        (isGenerated ? '<button class="btn btn-primary" data-action="sync-all-sheets-to-tasks" data-testid="btn-sync-all-tasks">同步任务</button>' : '') +
       '</div>'
     )) +
   '</div>';
 
   if (guard) return headerHtml + '<div class="page-content">' + guard + '</div>';
 
-  if (!hasBaseIndicators) {
+  if (!hasAnySystem) {
     return headerHtml + '<div class="page-content">' +
       '<div class="empty-panel" data-testid="empty-sheetgen-no-indicators">' +
         '<div class="empty-graphic"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div>' +
         '<div class="empty-title">请先建立企业 ESG 指标体系，再生成分部门收资表</div>' +
+        '<div class="inline-gap"><button class="btn btn-primary" data-action="go-route-indicators">前往 ESG 指标体系管理</button></div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  if (!hasPlan) {
+    return headerHtml + '<div class="page-content">' +
+      '<div class="empty-panel" data-testid="empty-no-sheet-plan">' +
+        '<div class="empty-graphic"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg></div>' +
+        '<div class="empty-title">暂无收资表记录</div>' +
+        '<div class="inline-gap"><button class="btn btn-primary" data-action="open-sheet-plan-modal" data-mode="add">+ 新建收资表</button></div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  if (!hasBaseIndicators) {
+    return headerHtml + '<div class="page-content">' +
+      '<div class="empty-panel" data-testid="empty-sheetgen-no-indicators">' +
+        '<div class="empty-graphic"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div>' +
+        '<div class="empty-title">所关联指标体系「' + esc(linkedSys ? linkedSys.period + ' - ' + linkedSys.name : '') + '」尚未配置指标</div>' +
         '<div class="inline-gap">' +
-          '<button class="btn btn-primary" data-action="go-route-indicators">前往 ESG 指标体系管理</button>' +
+          '<button class="btn btn-primary" data-action="jump-linked-system" data-sys="' + esc(linkedSys?.id || '') + '">前往 ESG 指标体系管理</button>' +
+          '<button class="btn" data-action="open-sheet-plan-modal" data-mode="edit">切换关联指标体系</button>' +
         '</div>' +
       '</div>' +
     '</div>';
