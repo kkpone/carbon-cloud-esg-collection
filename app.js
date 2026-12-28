@@ -611,6 +611,16 @@ document.addEventListener('click', (ev) => {
       render();
       break;
     }
+    case 'open-sg-drawer':
+      state.ui.modal = { type: 'sg_drawer', drawer: target.dataset.drawer || 'scope' };
+      render();
+      break;
+    case 'sg-toggle-rule-btn': {
+      const sg = ensureSheetGenInitialized(state);
+      const key = target.dataset.key;
+      if (key) { sg.config[key] = !sg.config[key]; render(); }
+      break;
+    }
     case 'open-sheet-plan-modal':
       state.ui.modal = { type: 'sheet_plan_modal', mode: target.dataset.mode || 'add' };
       render();
@@ -2884,6 +2894,15 @@ document.addEventListener('change', (ev) => {
       state.ui.configFilter.disclose = target.dataset.val || 'ALL';
       render();
       break;
+    case 'sg-upload-history-file': {
+      const file = target.files?.[0];
+      if (!file) break;
+      const sg = ensureSheetGenInitialized(state);
+      sg.config.historyReport = { name: file.name, pageRef: '本地上传已解析', status: 'PARSED' };
+      showToast('已替换历史报告为《' + file.name + '》', 'success');
+      render();
+      break;
+    }
     case 'switch-sheet-plan': {
       const nextId = target.value;
       if (nextId === state.activeSheetPlanId) break;

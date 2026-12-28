@@ -1620,182 +1620,130 @@ export function renderSheetGenView(state) {
     '</button>' +
   '</div>';
 
-  // ==================== STEP 1: 四源配置 ====================
+  // ==================== STEP 1: 半白盒极简确认页（一屏 4 行摘要 + 按需抽屉微调） ====================
   if (activeStep === 'config') {
-    const catLabelMap = {
-      FACT_VERIFY: { text: '口头核实', cls: 'pill-info' },
-      HIGHLIGHT_ADD: { text: '亮点增补', cls: 'pill-ai' },
-      TODO_MERGE: { text: '待补TODO', cls: 'pill-warn' },
-      NA_PREJUDGE: { text: '预判不适用', cls: 'pill-neutral' }
+    const activeDps = activeCompanyInds.map(c => getEffectiveDp(state, c));
+    const sysQuantCnt = activeDps.filter(d => d.sheetType === 'QUANT').length;
+    const sysQualCnt = activeDps.length - sysQuantCnt;
+    const enabledInsights = (cfg.interviewInsights || []).filter(i => i.enabled);
+    const insByCat = {
+      FACT_VERIFY: enabledInsights.filter(i => i.category === 'FACT_VERIFY').length,
+      HIGHLIGHT_ADD: enabledInsights.filter(i => i.category === 'HIGHLIGHT_ADD').length,
+      TODO_MERGE: enabledInsights.filter(i => i.category === 'TODO_MERGE').length,
+      NA_PREJUDGE: enabledInsights.filter(i => i.category === 'NA_PREJUDGE').length
     };
+    const activeOrgs = (state.batch.orgs || []).filter(o => cfg.selectedOrgIds.includes(o.id));
+    const scopeModeLabel = cfg.scopeMode === 'COMPANY_INDICATORS'
+      ? '当前企业指标体系'
+      : cfg.scopeMode === 'CORE_ESSENTIAL'
+        ? '扩展核心必披'
+        : '全量 513 命中';
+    const splitLabel = cfg.splitStrategy === 'BY_DEPT_ORG' ? '按部门 × 主体分表' : '按部门分表';
 
-    const step1Html = '<div class="sg-config-grid" data-testid="sg-step-config">' +
-      // 源 1：合规指标底盘（默认基于已有企业指标体系）
-      '<div class="panel-card">' +
-        '<div class="panel-head">' +
-          '<strong>企业指标底盘</strong>' +
-          '<div class="segmented" style="height:28px;">' +
-            '<button class="segmented-item ' + (cfg.scopeMode === 'COMPANY_INDICATORS' ? 'active' : '') + '" style="height:22px;font-size:12px;" data-action="sg-set-scope" data-val="COMPANY_INDICATORS">企业指标体系(' + activeCompanyInds.length + ')</button>' +
-            '<button class="segmented-item ' + (cfg.scopeMode === 'CORE_ESSENTIAL' ? 'active' : '') + '" style="height:22px;font-size:12px;" data-action="sg-set-scope" data-val="CORE_ESSENTIAL">扩展核心必披</button>' +
-            '<button class="segmented-item ' + (cfg.scopeMode === 'FULL_CATALOG' ? 'active' : '') + '" style="height:22px;font-size:12px;" data-action="sg-set-scope" data-val="FULL_CATALOG">全量513</button>' +
-          '</div>' +
-        '</div>' +
-        '<div class="panel-body stack" style="gap:12px;">' +
-          '<div>' +
-            '<div class="sg-sublabel">适用准则</div>' +
-            '<div class="chip-group" style="margin-top:6px;">' +
-              FRAMEWORKS.map(f => {
-                const checked = state.batch.selectedFrameworks.includes(f.code);
-                return '<label class="chip-check ' + (checked ? 'checked' : '') + '" style="padding:3px 9px;font-size:12px;">' +
-                  '<input type="checkbox" ' + (checked ? 'checked' : '') + ' data-action="sg-toggle-framework" data-code="' + esc(f.code) + '" />' +
-                  '<span>' + esc(f.shortName || f.name.split('（')[0]) + '</span>' +
-                '</label>';
-              }).join('') +
+    const step1Html = '<div class="sg-brief-shell" data-testid="sg-step-config">' +
+      '<div class="sg-source-list">' +
+        // 行 1：指标底盘
+        '<div class="sg-source-row">' +
+          '<div class="sg-source-left">' +
+            '<span class="sg-src-index">1</span>' +
+            '<div class="sg-source-info">' +
+              '<div class="inline-gap" style="gap:8px;">' +
+                '<strong>指标体系底盘</strong>' +
+                '<span class="cloud-tag">' + esc(scopeModeLabel) + '</span>' +
+                '<span class="pill-status pill-success">已就绪</span>' +
+              '</div>' +
+              '<div class="sg-source-summary">' +
+                esc(linkedSys ? linkedSys.period + ' - ' + linkedSys.name : '当前企业指标体系') +
+                ' · 启披 <strong>' + activeCompanyInds.length + '</strong> 项（定量 ' + sysQuantCnt + ' / 定性 ' + sysQualCnt + '）· ' +
+                state.batch.selectedFrameworks.length + ' 套适用体系 · ' +
+                cfg.materialityTopics.filter(t => t.enabled).length + ' 个议题域' +
+              '</div>' +
             '</div>' +
           '</div>' +
-          '<div>' +
-            '<div class="sg-sublabel">实质性议题与象限</div>' +
-            '<div class="sg-topic-grid">' +
-              cfg.materialityTopics.map(t => '<div class="sg-topic-item ' + (t.enabled ? 'on' : '') + '">' +
-                '<label class="inline-gap" style="gap:6px;cursor:pointer;min-width:0;flex:1;">' +
-                  '<input type="checkbox" ' + (t.enabled ? 'checked' : '') + ' data-action="sg-toggle-topic" data-topic="' + esc(t.id) + '" />' +
-                  '<span class="sg-topic-name">' + esc(t.name.replace(/（.*）/, '')) + '</span>' +
-                '</label>' +
-                '<select class="sg-mini-select" data-action="sg-topic-quadrant" data-topic="' + esc(t.id) + '">' +
-                  '<option value="Q1" ' + (t.quadrant === 'Q1' ? 'selected' : '') + '>Q1</option>' +
-                  '<option value="Q2" ' + (t.quadrant === 'Q2' ? 'selected' : '') + '>Q2</option>' +
-                  '<option value="Q3" ' + (t.quadrant === 'Q3' ? 'selected' : '') + '>Q3</option>' +
-                  '<option value="Q4" ' + (t.quadrant === 'Q4' ? 'selected' : '') + '>Q4</option>' +
-                '</select>' +
-              '</div>').join('') +
+          '<div class="sg-source-actions">' +
+            '<button class="btn btn-sm" data-action="open-sg-drawer" data-drawer="scope" data-testid="btn-sg-drawer-scope">调整范围</button>' +
+          '</div>' +
+        '</div>' +
+
+        // 行 2：访谈信息融合
+        '<div class="sg-source-row ' + (!aiAvailable || !cfg.enableInterviewFusion ? 'muted' : '') + '">' +
+          '<div class="sg-source-left">' +
+            '<span class="sg-src-index ai">2</span>' +
+            '<div class="sg-source-info">' +
+              '<div class="inline-gap" style="gap:8px;">' +
+                '<strong>阶段一访谈信息融合</strong>' +
+                (aiAvailable && cfg.enableInterviewFusion
+                  ? '<span class="pill-status pill-ai">已启用 · ' + enabledInsights.length + ' 条洞察</span>'
+                  : '<span class="pill-status pill-neutral">' + (!aiAvailable ? '无 AI 已跳过' : '已关闭') + '</span>') +
+              '</div>' +
+              '<div class="sg-source-summary">' +
+                '口头核实 ' + insByCat.FACT_VERIFY + ' · 亮点增补 ' + insByCat.HIGHLIGHT_ADD + ' · 待补 TODO ' + insByCat.TODO_MERGE + ' · 预判不适用 ' + insByCat.NA_PREJUDGE +
+                ' · 关联文件 ' + (cfg.uploadedFiles || []).length + ' 份' +
+              '</div>' +
             '</div>' +
           '</div>' +
-          '<label class="sg-rule-toggle">' +
-            '<input type="checkbox" ' + (cfg.enableArticle7Route ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="enableArticle7Route" />' +
-            '<span>Q4 法定议题自动生成第七条不适用项</span>' +
-          '</label>' +
+          '<div class="sg-source-actions">' +
+            '<button class="switch-btn ' + (cfg.enableInterviewFusion && aiAvailable ? 'on' : '') + '" ' + (!aiAvailable ? 'disabled' : '') + ' title="启用/关闭访谈融合" data-action="sg-toggle-rule-btn" data-key="enableInterviewFusion"></button>' +
+            '<button class="btn btn-sm" data-action="open-sg-drawer" data-drawer="interview" data-testid="btn-sg-drawer-interview">查看 / 上传纪要</button>' +
+          '</div>' +
         '</div>' +
-      '</div>' +
 
-      // 源 2：访谈信息融合
-      '<div class="panel-card ' + (!aiAvailable ? 'sg-card-muted' : '') + '">' +
-        '<div class="panel-head">' +
-          '<strong>访谈信息融合</strong>' +
-          '<div class="inline-gap">' +
-            '<label class="inline-gap" style="gap:5px;font-size:12px;cursor:pointer;">' +
-              '<input type="checkbox" ' + (cfg.enableInterviewFusion && aiAvailable ? 'checked' : '') + ' ' + (!aiAvailable ? 'disabled' : '') + ' data-action="sg-toggle-rule" data-key="enableInterviewFusion" />' +
-              '<span>启用</span>' +
-            '</label>' +
-            '<button class="btn btn-sm" data-action="open-add-insight-modal">+ 新增</button>' +
+        // 行 3：历史报告参考值
+        '<div class="sg-source-row ' + (!cfg.enableHistoryRef ? 'muted' : '') + '">' +
+          '<div class="sg-source-left">' +
+            '<span class="sg-src-index">3</span>' +
+            '<div class="sg-source-info">' +
+              '<div class="inline-gap" style="gap:8px;">' +
+                '<strong>历史报告参考值</strong>' +
+                (cfg.enableHistoryRef ? '<span class="pill-status pill-success">自动回填</span>' : '<span class="pill-status pill-neutral">已关闭</span>') +
+              '</div>' +
+              '<div class="sg-source-summary">' +
+                esc(cfg.historyReport?.name || '未上传上年报告') + ' · 已抽取 <strong>' + (cfg.historyRecords || []).length + '</strong> 项 2024/2025 参考值' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sg-source-actions">' +
+            '<button class="switch-btn ' + (cfg.enableHistoryRef ? 'on' : '') + '" title="启用/关闭历史参考回填" data-action="sg-toggle-rule-btn" data-key="enableHistoryRef"></button>' +
+            '<button class="btn btn-sm" data-action="open-sg-drawer" data-drawer="history" data-testid="btn-sg-drawer-history">核对 / 替换报告</button>' +
           '</div>' +
         '</div>' +
-        '<div class="panel-body stack" style="gap:10px;">' +
-          '<div class="sg-insight-list" data-testid="sg-insight-list">' +
-            cfg.interviewInsights.map(ins => {
-              const cm = catLabelMap[ins.category] || { text: ins.category, cls: 'pill-neutral' };
-              return '<div class="sg-insight-row ' + (ins.enabled && cfg.enableInterviewFusion && aiAvailable ? 'active' : '') + '">' +
-                '<input type="checkbox" ' + (ins.enabled ? 'checked' : '') + ' ' + (!aiAvailable || !cfg.enableInterviewFusion ? 'disabled' : '') + ' data-action="sg-toggle-insight" data-id="' + esc(ins.id) + '" style="margin-top:3px;" />' +
-                '<div class="stack" style="gap:3px;min-width:0;flex:1;">' +
-                  '<div class="inline-gap" style="gap:6px;">' +
-                    '<span class="pill-status ' + cm.cls + '" style="height:19px;font-size:11px;padding:0 6px;">' + cm.text + '</span>' +
-                    '<strong style="font-size:12.5px;">' + esc(ins.title) + '</strong>' +
-                  '</div>' +
-                  '<div class="sg-insight-meta">' + esc(ins.dpCode) + ' · ' + esc(ins.deptName) + ' · ' + esc(ins.sourceRef) + '</div>' +
-                '</div>' +
-              '</div>';
-            }).join('') +
-          '</div>' +
-          '<div class="sg-file-strip">' +
-            (cfg.uploadedFiles || []).map(f => '<span class="cloud-tag" style="height:22px;font-size:11px;">' + esc(f.name) + '</span>').join('') +
-          '</div>' +
-        '</div>' +
-      '</div>' +
 
-      // 源 3：历史参考值
-      '<div class="panel-card">' +
-        '<div class="panel-head">' +
-          '<div class="inline-gap"><strong>历史参考值</strong><span class="col-label" style="font-size:12px;">' + esc(cfg.historyReport?.name || '') + '</span></div>' +
-          '<label class="inline-gap" style="gap:5px;font-size:12px;cursor:pointer;">' +
-            '<input type="checkbox" ' + (cfg.enableHistoryRef ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="enableHistoryRef" />' +
-            '<span>自动回填</span>' +
-          '</label>' +
-        '</div>' +
-        '<div class="panel-body" style="padding:10px 12px;">' +
-          '<div class="sg-mini-table-wrap">' +
-            '<table class="cloud-table sg-compact-table"><thead><tr><th>编码</th><th>指标</th><th style="width:86px;">2024</th><th style="width:86px;">2025</th><th>单位</th></tr></thead><tbody>' +
-              (cfg.historyRecords || []).map(h => '<tr>' +
-                '<td><span class="code-mono">' + esc(h.dpCode) + '</span></td>' +
-                '<td style="font-size:12px;">' + esc(h.name) + '</td>' +
-                '<td><input class="sg-inline-input" ' + (!cfg.enableHistoryRef ? 'disabled' : '') + ' value="' + esc(h.y2024) + '" data-action="sg-edit-history" data-dp="' + esc(h.dpCode) + '" data-yr="y2024" /></td>' +
-                '<td><input class="sg-inline-input" ' + (!cfg.enableHistoryRef ? 'disabled' : '') + ' value="' + esc(h.y2025) + '" data-action="sg-edit-history" data-dp="' + esc(h.dpCode) + '" data-yr="y2025" /></td>' +
-                '<td style="font-size:11.5px;color:var(--text-secondary);">' + esc(h.unit) + '</td>' +
-              '</tr>').join('') +
-            '</tbody></table>' +
+        // 行 4：组织边界与拆单规则
+        '<div class="sg-source-row">' +
+          '<div class="sg-source-left">' +
+            '<span class="sg-src-index">4</span>' +
+            '<div class="sg-source-info">' +
+              '<div class="inline-gap" style="gap:8px;">' +
+                '<strong>组织边界与拆单规则</strong>' +
+                '<span class="cloud-tag">' + esc(splitLabel) + '</span>' +
+              '</div>' +
+              '<div class="sg-source-summary">' +
+                '<strong>' + activeOrgs.length + '</strong> 个合并主体（' + esc(activeOrgs.map(o => o.name.replace(/生产基地|组装车间/, '')).join('、') || '全集团') + '）· ' +
+                '<strong>' + cfg.selectedDeptIds.length + '</strong> 个责任部门' +
+                (cfg.splitMultiOrgInSheet ? ' · 分基地展开' : '') +
+                (cfg.lockUnitDropdown ? ' · 锁定单位下拉' : '') +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sg-source-actions">' +
+            '<button class="btn btn-sm" data-action="open-sg-drawer" data-drawer="org" data-testid="btn-sg-drawer-org">调整边界与粒度</button>' +
           '</div>' +
         '</div>' +
       '</div>' +
 
-      // 源 4：组织边界与拆单
-      '<div class="panel-card">' +
-        '<div class="panel-head"><strong>组织边界与拆单</strong></div>' +
-        '<div class="panel-body stack" style="gap:12px;">' +
-          '<div>' +
-            '<div class="sg-sublabel">合并范围主体</div>' +
-            '<div class="chip-group" style="margin-top:6px;">' +
-              state.batch.orgs.map(o => {
-                const checked = cfg.selectedOrgIds.includes(o.id);
-                return '<label class="chip-check ' + (checked ? 'checked' : '') + '" style="padding:4px 9px;font-size:12px;">' +
-                  '<input type="checkbox" ' + (checked ? 'checked' : '') + ' data-action="sg-toggle-org" data-org="' + esc(o.id) + '" />' +
-                  '<span>' + esc(o.name) + ' ' + esc(o.startMonth.slice(5)) + '~' + esc(o.endMonth.slice(5)) + '月</span>' +
-                '</label>';
-              }).join('') +
-            '</div>' +
-          '</div>' +
-          '<div>' +
-            '<div class="sg-sublabel">责任部门</div>' +
-            '<div class="chip-group" style="margin-top:6px;">' +
-              state.batch.departments.map(d => {
-                const checked = cfg.selectedDeptIds.includes(d.id);
-                return '<label class="chip-check ' + (checked ? 'checked' : '') + '" style="padding:4px 9px;font-size:12px;">' +
-                  '<input type="checkbox" ' + (checked ? 'checked' : '') + ' data-action="sg-toggle-dept" data-dept="' + esc(d.id) + '" />' +
-                  '<span>' + esc(d.name) + '</span>' +
-                '</label>';
-              }).join('') +
-            '</div>' +
-          '</div>' +
-          '<div>' +
-            '<div class="sg-sublabel">分表粒度</div>' +
-            '<div class="sg-strategy-row">' +
-              '<label class="sg-strategy-opt ' + (cfg.splitStrategy === 'BY_DEPT' ? 'active' : '') + '">' +
-                '<input type="radio" name="sg-split" ' + (cfg.splitStrategy === 'BY_DEPT' ? 'checked' : '') + ' data-action="sg-set-split" data-val="BY_DEPT" />' +
-                '<strong>按部门分表</strong>' +
-              '</label>' +
-              '<label class="sg-strategy-opt ' + (cfg.splitStrategy === 'BY_DEPT_ORG' ? 'active' : '') + '">' +
-                '<input type="radio" name="sg-split" ' + (cfg.splitStrategy === 'BY_DEPT_ORG' ? 'checked' : '') + ' data-action="sg-set-split" data-val="BY_DEPT_ORG" />' +
-                '<strong>按部门 × 主体分表</strong>' +
-              '</label>' +
-            '</div>' +
-          '</div>' +
-          '<div class="inline-gap" style="gap:16px;flex-wrap:wrap;">' +
-            '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.splitMultiOrgInSheet ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="splitMultiOrgInSheet" /><span>分基地展开</span></label>' +
-            '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.lockUnitDropdown ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="lockUnitDropdown" /><span>锁定单位下拉</span></label>' +
-            '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.embedAiQa ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="embedAiQa" /><span>内嵌口径问答</span></label>' +
-          '</div>' +
+      // 紧跟其下的单行实时测算与主生成区（一屏无滚动直达）
+      '<div class="sg-generate-footer" data-testid="sg-estimate-bar">' +
+        '<div class="sg-est-metrics">' +
+          '<span>预计生成 <strong>' + est.sheetCount + '</strong> 份部门双 Sheet 表 · <strong>' + est.totalRows + '</strong> 项（定量 <strong>' + est.quantCount + '</strong> / 定性 <strong>' + est.qualCount + '</strong>）</span>' +
+          '<span class="sg-est-sep">|</span>' +
+          '<span>AI 融合 <strong>' + est.aiFusedCount + '</strong> 项 · 亮点 <strong>' + est.highlightCount + '</strong> 项</span>' +
         '</div>' +
-      '</div>' +
-    '</div>' +
-
-    '<div class="sg-sticky-bar" data-testid="sg-estimate-bar">' +
-      '<div class="sg-est-metrics">' +
-        '<span>预计 <strong>' + est.sheetCount + '</strong> 份表 · <strong>' + est.totalRows + '</strong> 项（定量 <strong>' + est.quantCount + '</strong> / 定性 <strong>' + est.qualCount + '</strong>）</span>' +
-        '<span class="sg-est-sep">|</span>' +
-        '<span>AI 融合 <strong>' + est.aiFusedCount + '</strong> 项 · 亮点 <strong>' + est.highlightCount + '</strong> 项</span>' +
-      '</div>' +
-      '<div class="inline-gap" style="flex-shrink:0;">' +
-        (isGenerated ? '<button class="btn" data-action="sg-switch-step" data-val="review">返回审校</button>' : '') +
-        '<button class="btn ' + (aiAvailable && cfg.enableInterviewFusion ? 'btn-ai' : 'btn-primary') + '" data-action="run-sheet-generate" data-testid="btn-run-sheet-generate">' +
-          (aiAvailable && cfg.enableInterviewFusion ? 'AI 融合生成收资表' : '生成标准收资表') +
-        '</button>' +
+        '<div class="inline-gap" style="flex-shrink:0;">' +
+          (isGenerated ? '<button class="btn" data-action="sg-switch-step" data-val="review">返回审校</button>' : '') +
+          '<button class="btn ' + (aiAvailable && cfg.enableInterviewFusion ? 'btn-ai' : 'btn-primary') + '" data-action="run-sheet-generate" data-testid="btn-run-sheet-generate">' +
+            (aiAvailable && cfg.enableInterviewFusion ? 'AI 融合生成收资表' : '生成标准收资表') +
+          '</button>' +
+        '</div>' +
       '</div>' +
     '</div>';
 

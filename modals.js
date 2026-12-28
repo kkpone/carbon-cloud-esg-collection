@@ -1,6 +1,6 @@
 import { FRAMEWORKS, FRAMEWORK_GROUPS, MASTER_DATAPOINTS, AGG_RULE_OPTIONS, STANDARD_CATALOG, RATING_SYSTEMS, INDUSTRY_CATALOG, BOSS_INDICATOR_ENUMS, UPSTREAM_RESEARCH_PROJECTS, UPSTREAM_MATERIALITY_ANALYSES, dpMatchesFrameworkCode, dpMatchesIndustryCode } from './data.js';
 import { getMasterDp, getEffectiveDp, getEffectiveAggRule, computeGroupLedger, getLeafEntries, computeDispatchPreview, buildTaskVarContext, getDefaultCustomFormula, evaluateCustomFormula } from './engine.js';
-import { MATERIALITY_TOPIC_META, CORE_ESSENTIAL_CODES } from './sheetgen_engine.js';
+import { MATERIALITY_TOPIC_META, CORE_ESSENTIAL_CODES, ensureSheetGenInitialized, getSheetGenLinkedSystemInfo } from './sheetgen_engine.js';
 import { esc } from './views.js';
 
 function statusPill(status) {
@@ -50,6 +50,7 @@ export function renderActiveDialog(state) {
     case 'system_delete': return renderSystemDeleteModal(state);
     case 'sheet_plan_modal': return renderSheetPlanModal(state, modal.mode);
     case 'sheet_plan_delete': return renderSheetPlanDeleteModal(state);
+    case 'sg_drawer': return renderSheetGenConfigDrawer(state, modal.drawer);
     default: return '';
   }
 }
@@ -1740,6 +1741,170 @@ function renderSheetPlanDeleteModal(state) {
         '<button class="btn" data-action="close-modal">取消</button>' +
         '<button class="btn btn-danger" data-action="confirm-delete-sheet-plan" data-testid="btn-confirm-delete-sheet-plan">确认删除</button>' +
       '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+// 半白盒 Step 1 的 4 个按需微调抽屉（默认收起，用户有需要才点开精细调整）
+function renderSheetGenConfigDrawer(state, drawerType) {
+  const sg = ensureSheetGenInitialized(state);
+  const cfg = sg.config;
+  const linked = getSheetGenLinkedSystemInfo(state);
+  const aiAvailable = state.ui.aiEnabled && state.ui.viewState !== 'error_ai';
+
+  let title = '调整配置';
+  let bodyHtml = '';
+
+  if (drawerType === 'scope') {
+    title = '调整指标范围与议题象限';
+    bodyHtml = '<div class="stack" style="gap:16px;">' +
+      '<div class="stack" style="gap:6px;">' +
+        '<div class="sg-sublabel">指标底盘范围</div>' +
+        '<div class="segmented" style="height:32px;align-self:flex-start;">' +
+          '<button class="segmented-item ' + (cfg.scopeMode === 'COMPANY_INDICATORS' ? 'active' : '') + '" style="height:26px;font-size:12px;" data-action="sg-set-scope" data-val="COMPANY_INDICATORS">企业指标体系(' + linked.activeCodes.length + ')</button>' +
+          '<button class="segmented-item ' + (cfg.scopeMode === 'CORE_ESSENTIAL' ? 'active' : '') + '" style="height:26px;font-size:12px;" data-action="sg-set-scope" data-val="CORE_ESSENTIAL">扩展核心必披</button>' +
+          '<button class="segmented-item ' + (cfg.scopeMode === 'FULL_CATALOG' ? 'active' : '') + '" style="height:26px;font-size:12px;" data-action="sg-set-scope" data-val="FULL_CATALOG">全量513</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="stack" style="gap:6px;">' +
+        '<div class="sg-sublabel">适用监管合规、披露准则与评级体系</div>' +
+        '<div class="chip-group">' +
+          FRAMEWORKS.map(f => {
+            const checked = state.batch.selectedFrameworks.includes(f.code);
+            return '<label class="chip-check ' + (checked ? 'checked' : '') + '" style="padding:4px 9px;font-size:12px;">' +
+              '<input type="checkbox" ' + (checked ? 'checked' : '') + ' data-action="sg-toggle-framework" data-code="' + esc(f.code) + '" />' +
+              '<span>' + esc(f.shortName || f.name) + '</span>' +
+            '</label>';
+          }).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="stack" style="gap:6px;">' +
+        '<div class="sg-sublabel">实质性议题与象限</div>' +
+        '<div class="sg-topic-grid" style="max-height:none;">' +
+          cfg.materialityTopics.map(t => '<div class="sg-topic-item ' + (t.enabled ? 'on' : '') + '">' +
+            '<label class="inline-gap" style="gap:6px;cursor:pointer;min-width:0;flex:1;">' +
+              '<input type="checkbox" ' + (t.enabled ? 'checked' : '') + ' data-action="sg-toggle-topic" data-topic="' + esc(t.id) + '" />' +
+              '<span class="sg-topic-name">' + esc(t.name.replace(/（.*）/, '')) + '</span>' +
+            '</label>' +
+            '<select class="sg-mini-select" data-action="sg-topic-quadrant" data-topic="' + esc(t.id) + '">' +
+              ['Q1', 'Q2', 'Q3', 'Q4'].map(q => '<option value="' + q + '" ' + (t.quadrant === q ? 'selected' : '') + '>' + q + '</option>').join('') +
+            '</select>' +
+          '</div>').join('') +
+        '</div>' +
+      '</div>' +
+      '<label class="sg-rule-toggle">' +
+        '<input type="checkbox" ' + (cfg.enableArticle7Route ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="enableArticle7Route" />' +
+        '<span>Q4 法定议题自动生成第七条不适用项</span>' +
+      '</label>' +
+    '</div>';
+  } else if (drawerType === 'interview') {
+    title = '阶段一访谈洞察与纪要文件';
+    const catLabelMap = {
+      FACT_VERIFY: { text: '口头核实', cls: 'pill-info' },
+      HIGHLIGHT_ADD: { text: '亮点增补', cls: 'pill-ai' },
+      TODO_MERGE: { text: '待补TODO', cls: 'pill-warn' },
+      NA_PREJUDGE: { text: '预判不适用', cls: 'pill-neutral' }
+    };
+    bodyHtml = '<div class="stack" style="gap:14px;">' +
+      '<div class="inline-gap" style="justify-content:space-between;">' +
+        '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.enableInterviewFusion && aiAvailable ? 'checked' : '') + ' ' + (!aiAvailable ? 'disabled' : '') + ' data-action="sg-toggle-rule" data-key="enableInterviewFusion" /><span>启用访谈信息 AI 定制融合</span></label>' +
+        '<button class="btn btn-sm btn-primary" data-action="open-add-insight-modal">+ 新增洞察 / 上传纪要</button>' +
+      '</div>' +
+      '<div class="sg-insight-list" style="max-height:420px;" data-testid="sg-insight-list">' +
+        cfg.interviewInsights.map(ins => {
+          const cm = catLabelMap[ins.category] || { text: ins.category, cls: 'pill-neutral' };
+          return '<div class="sg-insight-row ' + (ins.enabled && cfg.enableInterviewFusion && aiAvailable ? 'active' : '') + '">' +
+            '<input type="checkbox" ' + (ins.enabled ? 'checked' : '') + ' ' + (!aiAvailable || !cfg.enableInterviewFusion ? 'disabled' : '') + ' data-action="sg-toggle-insight" data-id="' + esc(ins.id) + '" style="margin-top:3px;" />' +
+            '<div class="stack" style="gap:3px;min-width:0;flex:1;">' +
+              '<div class="inline-gap" style="gap:6px;">' +
+                '<span class="pill-status ' + cm.cls + '" style="height:19px;font-size:11px;padding:0 6px;">' + cm.text + '</span>' +
+                '<strong style="font-size:12.5px;">' + esc(ins.title) + '</strong>' +
+              '</div>' +
+              '<div class="sg-insight-meta">' + esc(ins.dpCode) + ' · ' + esc(ins.deptName) + ' · ' + esc(ins.sourceRef) + '</div>' +
+            '</div>' +
+          '</div>';
+        }).join('') +
+      '</div>' +
+      '<div class="sg-file-strip">' +
+        '<span class="col-label">已关联文件：</span>' +
+        (cfg.uploadedFiles || []).map(f => '<span class="cloud-tag" style="height:22px;font-size:11px;">' + esc(f.name) + '</span>').join('') +
+      '</div>' +
+    '</div>';
+  } else if (drawerType === 'history') {
+    title = '历史报告参考值校对';
+    bodyHtml = '<div class="stack" style="gap:14px;">' +
+      '<div class="inline-gap" style="justify-content:space-between;">' +
+        '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.enableHistoryRef ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="enableHistoryRef" /><span>自动回填 2024 / 2025 历史参考值</span></label>' +
+        '<label class="btn btn-sm" style="cursor:pointer;">替换历史报告<input type="file" accept=".pdf,.xlsx,.docx" style="display:none;" data-action="sg-upload-history-file" /></label>' +
+      '</div>' +
+      '<div class="col-label">当前文件：<strong>' + esc(cfg.historyReport?.name || '无') + '</strong></div>' +
+      '<div class="table-wrap"><table class="cloud-table sg-compact-table"><thead><tr><th>编码</th><th>指标</th><th style="width:92px;">2024</th><th style="width:92px;">2025</th><th>单位</th></tr></thead><tbody>' +
+        (cfg.historyRecords || []).map(h => '<tr>' +
+          '<td><span class="code-mono">' + esc(h.dpCode) + '</span></td>' +
+          '<td style="font-size:12px;">' + esc(h.name) + '</td>' +
+          '<td><input class="sg-inline-input" ' + (!cfg.enableHistoryRef ? 'disabled' : '') + ' value="' + esc(h.y2024) + '" data-action="sg-edit-history" data-dp="' + esc(h.dpCode) + '" data-yr="y2024" /></td>' +
+          '<td><input class="sg-inline-input" ' + (!cfg.enableHistoryRef ? 'disabled' : '') + ' value="' + esc(h.y2025) + '" data-action="sg-edit-history" data-dp="' + esc(h.dpCode) + '" data-yr="y2025" /></td>' +
+          '<td style="font-size:11.5px;color:var(--text-secondary);">' + esc(h.unit) + '</td>' +
+        '</tr>').join('') +
+      '</tbody></table></div>' +
+    '</div>';
+  } else {
+    title = '组织边界与拆单规则';
+    bodyHtml = '<div class="stack" style="gap:16px;">' +
+      '<div class="stack" style="gap:6px;">' +
+        '<div class="sg-sublabel">合并范围主体</div>' +
+        '<div class="chip-group">' +
+          state.batch.orgs.map(o => {
+            const checked = cfg.selectedOrgIds.includes(o.id);
+            return '<label class="chip-check ' + (checked ? 'checked' : '') + '" style="padding:5px 10px;font-size:12.5px;">' +
+              '<input type="checkbox" ' + (checked ? 'checked' : '') + ' data-action="sg-toggle-org" data-org="' + esc(o.id) + '" />' +
+              '<span>' + esc(o.name) + ' ' + esc(o.startMonth.slice(5)) + '~' + esc(o.endMonth.slice(5)) + '月</span>' +
+            '</label>';
+          }).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="stack" style="gap:6px;">' +
+        '<div class="sg-sublabel">目标责任部门</div>' +
+        '<div class="chip-group">' +
+          state.batch.departments.map(d => {
+            const checked = cfg.selectedDeptIds.includes(d.id);
+            return '<label class="chip-check ' + (checked ? 'checked' : '') + '" style="padding:5px 10px;font-size:12.5px;">' +
+              '<input type="checkbox" ' + (checked ? 'checked' : '') + ' data-action="sg-toggle-dept" data-dept="' + esc(d.id) + '" />' +
+              '<span>' + esc(d.name) + '</span>' +
+            '</label>';
+          }).join('') +
+        '</div>' +
+      '</div>' +
+      '<div class="stack" style="gap:6px;">' +
+        '<div class="sg-sublabel">分表粒度</div>' +
+        '<div class="sg-strategy-row">' +
+          '<label class="sg-strategy-opt ' + (cfg.splitStrategy === 'BY_DEPT' ? 'active' : '') + '">' +
+            '<input type="radio" name="sg-split" ' + (cfg.splitStrategy === 'BY_DEPT' ? 'checked' : '') + ' data-action="sg-set-split" data-val="BY_DEPT" />' +
+            '<strong>按部门分表</strong>' +
+          '</label>' +
+          '<label class="sg-strategy-opt ' + (cfg.splitStrategy === 'BY_DEPT_ORG' ? 'active' : '') + '">' +
+            '<input type="radio" name="sg-split" ' + (cfg.splitStrategy === 'BY_DEPT_ORG' ? 'checked' : '') + ' data-action="sg-set-split" data-val="BY_DEPT_ORG" />' +
+            '<strong>按部门 × 主体分表</strong>' +
+          '</label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="stack" style="gap:8px;">' +
+        '<div class="sg-sublabel">防错规范</div>' +
+        '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.splitMultiOrgInSheet ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="splitMultiOrgInSheet" /><span>跨厂区指标展开分基地填报栏</span></label>' +
+        '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.lockUnitDropdown ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="lockUnitDropdown" /><span>强制锁定计量单位下拉校验</span></label>' +
+        '<label class="sg-rule-toggle"><input type="checkbox" ' + (cfg.embedAiQa ? 'checked' : '') + ' data-action="sg-toggle-rule" data-key="embedAiQa" /><span>在线收资表内嵌 AI 口径问答助手</span></label>' +
+      '</div>' +
+    '</div>';
+  }
+
+  return '<div class="overlay" data-action="close-modal-backdrop">' +
+    '<div class="drawer wide" data-testid="drawer-sg-' + esc(drawerType) + '">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">' + esc(title) + '</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body">' + bodyHtml + '</div>' +
+      '<div class="dialog-foot"><button class="btn btn-primary" data-action="close-modal">完成</button></div>' +
     '</div>' +
   '</div>';
 }

@@ -137,13 +137,19 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-action="nav-menu"][data-menu="sheetgen"]').click();
     await page.waitForSelector('[data-testid="sg-step-config"]');
 
-    // 1. 验证四源配置变更实时改变测算产出（取消 1 条亮点增补，亮点计数实时减 1）
+    // 1. 验证半白盒极简 4 行确认页 + 点开访谈抽屉取消勾选亮点洞察后实时测算产出立即变化
     const estBefore = await page.locator('[data-testid="sg-estimate-bar"]').textContent();
-    await page.locator('[data-testid="sg-insight-list"] input[type="checkbox"]').nth(1).uncheck();
-    const estAfter = await page.locator('[data-testid="sg-estimate-bar"]').textContent();
-    assert('步骤1 取消勾选访谈亮点洞察后底部实时测算产出立即变化', estBefore !== estAfter, estBefore.slice(0, 60) + ' -> ' + estAfter.slice(0, 60));
-    await page.locator('[data-testid="sg-insight-list"] input[type="checkbox"]').nth(1).check();
     await page.screenshot({ path: path.join(outDir, '08_sheetgen_step1_config.png') });
+    await page.locator('[data-testid="btn-sg-drawer-interview"]').click();
+    await page.waitForSelector('[data-testid="drawer-sg-interview"]');
+    await page.locator('[data-testid="sg-insight-list"] input[type="checkbox"]').nth(1).uncheck();
+    await page.screenshot({ path: path.join(outDir, '08b_sheetgen_interview_drawer.png') });
+    await page.locator('[data-action="close-modal"]').first().click();
+    const estAfter = await page.locator('[data-testid="sg-estimate-bar"]').textContent();
+    assert('步骤1 半白盒确认页通过访谈抽屉取消勾选亮点洞察后实时测算产出立即变化', estBefore !== estAfter, estBefore.slice(0, 60) + ' -> ' + estAfter.slice(0, 60));
+    await page.locator('[data-testid="btn-sg-drawer-interview"]').click();
+    await page.locator('[data-testid="sg-insight-list"] input[type="checkbox"]').nth(1).check();
+    await page.locator('[data-action="close-modal"]').first().click();
 
     // 2. 点击执行四源 AI 融合生成（默认基于已有企业指标体系 + 访谈亮点），自动进入步骤 2 分部门双 Sheet 审校
     await page.locator('[data-testid="btn-run-sheet-generate"]').click();
