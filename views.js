@@ -1547,7 +1547,7 @@ export function renderSheetGenView(state) {
             '<button class="sys-icon-btn" title="新增收资表" data-action="open-sheet-plan-modal" data-mode="add" data-testid="btn-add-sheet-plan"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
             '<button class="sys-icon-btn danger" title="删除当前收资表" data-action="open-sheet-plan-delete" data-testid="btn-delete-sheet-plan"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>' +
           '</div>' +
-          (linkedSys ? '<button class="cloud-tag" style="cursor:pointer;max-width:215px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;" title="关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name + '（' + activeCompanyInds.length + '项）') + '" data-action="jump-linked-system" data-sys="' + esc(linkedSys.id) + '" data-testid="badge-linked-system">关联体系：' + esc(linkedSys.name) + '（' + activeCompanyInds.length + '）</button>' : '') +
+          (linkedSys ? '<button class="cloud-tag" style="cursor:pointer;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;" title="关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name + '（' + activeCompanyInds.length + '项）') + '" data-action="jump-linked-system" data-sys="' + esc(linkedSys.id) + '" data-testid="badge-linked-system">关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name) + '（' + activeCompanyInds.length + '）</button>' : '') +
           (!aiAvailable ? '<span class="pill-status pill-neutral">规则</span>' : '') +
           (isGenerated ? '<button class="btn btn-sm" style="flex-shrink:0;" data-action="open-sheet-versions">' + esc(sg.version) + '</button>' : '')
         : '<span class="page-title">AI 收资表生成</span>') +
@@ -1555,8 +1555,6 @@ export function renderSheetGenView(state) {
     (guard || !hasBaseIndicators || !hasPlan ? '' : (
       '<div class="inline-gap" style="flex-wrap:nowrap;flex-shrink:0;">' +
         '<button class="btn" data-action="open-sheet-qa">口径问答</button>' +
-        (isGenerated ? '<button class="btn" data-action="export-all-sheets-zip" data-testid="btn-export-all-zip">导出(.zip)</button>' : '') +
-        (isGenerated ? '<button class="btn btn-primary" data-action="sync-all-sheets-to-tasks" data-testid="btn-sync-all-tasks">同步任务</button>' : '') +
       '</div>'
     )) +
   '</div>';
@@ -1918,8 +1916,8 @@ export function renderSheetGenView(state) {
       '<div class="panel-head">' +
         '<strong>分部门收资表（' + sg.deptSheets.length + '）</strong>' +
         '<div class="inline-gap">' +
-          '<button class="btn btn-sm" data-action="export-all-sheets-zip">导出全部 (.zip)</button>' +
-          '<button class="btn btn-primary btn-sm" data-action="sync-all-sheets-to-tasks">全部同步任务</button>' +
+          '<button class="btn btn-sm" data-action="export-all-sheets-zip" data-testid="btn-export-all-zip">导出全部 (.zip)</button>' +
+          '<button class="btn btn-primary btn-sm" data-action="sync-all-sheets-to-tasks" data-testid="btn-sync-all-tasks">全部同步任务</button>' +
         '</div>' +
       '</div>' +
       '<div class="table-wrap" style="border:none;border-radius:0;"><table class="cloud-table"><thead><tr>' +
