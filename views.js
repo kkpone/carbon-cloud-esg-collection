@@ -1547,16 +1547,11 @@ export function renderSheetGenView(state) {
             '<button class="sys-icon-btn" title="新增收资表" data-action="open-sheet-plan-modal" data-mode="add" data-testid="btn-add-sheet-plan"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
             '<button class="sys-icon-btn danger" title="删除当前收资表" data-action="open-sheet-plan-delete" data-testid="btn-delete-sheet-plan"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>' +
           '</div>' +
-          (linkedSys ? '<button class="cloud-tag" style="cursor:pointer;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;" title="关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name + '（' + activeCompanyInds.length + '项）') + '" data-action="jump-linked-system" data-sys="' + esc(linkedSys.id) + '" data-testid="badge-linked-system">关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name) + '（' + activeCompanyInds.length + '）</button>' : '') +
+          (linkedSys ? '<button class="cloud-tag" style="cursor:pointer;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;" title="关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name + '（' + activeCompanyInds.length + '项）') + '" data-action="jump-linked-system" data-sys="' + esc(linkedSys.id) + '" data-testid="badge-linked-system">关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name) + '（' + activeCompanyInds.length + '）</button>' : '') +
           (!aiAvailable ? '<span class="pill-status pill-neutral">规则</span>' : '') +
           (isGenerated ? '<button class="btn btn-sm" style="flex-shrink:0;" data-action="open-sheet-versions">' + esc(sg.version) + '</button>' : '')
         : '<span class="page-title">AI 收资表生成</span>') +
     '</div>' +
-    (guard || !hasBaseIndicators || !hasPlan ? '' : (
-      '<div class="inline-gap" style="flex-wrap:nowrap;flex-shrink:0;">' +
-        '<button class="btn" data-action="open-sheet-qa">口径问答</button>' +
-      '</div>'
-    )) +
   '</div>';
 
   if (guard) return headerHtml + '<div class="page-content">' + guard + '</div>';
@@ -1606,9 +1601,9 @@ export function renderSheetGenView(state) {
     '</button>' +
     '<button class="sg-step ' + (activeStep === 'review' ? 'active' : '') + ' ' + (!isGenerated ? 'disabled' : '') + '" data-action="sg-switch-step" data-val="review">' +
       '<span class="sg-step-num">2</span>' +
-      '<strong>双 Sheet 审校</strong>' +
+      '<strong>双 Sheet 预览与调整</strong>' +
       (isGenerated
-        ? '<span class="sg-step-meta">' + sg.deptSheets.length + ' 部门 · ' + sg.rows.length + ' 项' + (pendingAiTotal > 0 ? ' · <em class="sg-ai-dot">' + pendingAiTotal + ' 待审</em>' : '') + '</span>'
+        ? '<span class="sg-step-meta">' + sg.deptSheets.length + ' 部门 · ' + sg.rows.length + ' 项</span>'
         : '') +
     '</button>' +
     '<button class="sg-step ' + (activeStep === 'deliver' ? 'active' : '') + ' ' + (!isGenerated ? 'disabled' : '') + '" data-action="sg-switch-step" data-val="deliver">' +
@@ -1790,7 +1785,9 @@ export function renderSheetGenView(state) {
             return '<button class="sg-dept-card ' + (isSel ? 'active' : '') + '" data-action="preview-dept-sheet" data-sheet-key="' + esc(ds.sheetKey) + '" data-dept="' + esc(ds.deptId) + '">' +
               '<div class="sg-dept-card-top">' +
                 '<strong>' + esc(ds.deptName) + '</strong>' +
-                (ds.pendingAiCount > 0 ? '<span class="pill-status pill-ai" style="height:18px;font-size:11px;padding:0 6px;">' + ds.pendingAiCount + ' 待审</span>' : (ds.syncedToTask ? '<span class="pill-status pill-success" style="height:18px;font-size:11px;padding:0 6px;">已同步</span>' : '')) +
+                (ds.syncedToTask
+                  ? '<span class="pill-status pill-success" style="height:18px;font-size:11px;padding:0 6px;">已同步</span>'
+                  : (ds.aiFusedCount > 0 ? '<span class="pill-status pill-ai" style="height:18px;font-size:11px;padding:0 6px;">AI 定制 ' + ds.aiFusedCount + '</span>' : '')) +
               '</div>' +
               '<div class="sg-dept-card-meta">' +
                 '<span>定量 ' + ds.quantCount + ' · 定性 ' + ds.qualCount + '</span>' +
@@ -1808,7 +1805,6 @@ export function renderSheetGenView(state) {
             '<span class="code-mono">' + esc(activeDeptSheet?.fileName || '') + '</span>' +
           '</div>' +
           '<div class="inline-gap">' +
-            (pendingInDept > 0 ? '<button class="btn btn-ai btn-sm" data-action="sg-confirm-dept-ai" data-sheet-key="' + esc(activeSheetKey) + '">全部采纳 (' + pendingInDept + ')</button>' : '') +
             '<button class="btn btn-sm" data-action="open-sheet-row-add" data-sheet-key="' + esc(activeSheetKey) + '">+ 新增</button>' +
             '<button class="btn btn-sm" data-action="export-single-sheet" data-ds="' + esc(activeDeptSheet?.id || '') + '" data-testid="btn-export-single-xlsx">导出 Excel</button>' +
             '<button class="btn btn-primary btn-sm" data-action="sync-single-sheet-task" data-ds="' + esc(activeDeptSheet?.id || '') + '">同步任务</button>' +
@@ -1823,8 +1819,7 @@ export function renderSheetGenView(state) {
           '<div class="inline-gap" style="gap:8px;">' +
             '<select class="select" style="height:30px;width:124px;font-size:12px;" data-action="sg-filter-rows">' +
               '<option value="ALL" ' + (rowFilter === 'ALL' ? 'selected' : '') + '>全部 (' + tabRows.length + ')</option>' +
-              '<option value="AI_MODIFIED" ' + (rowFilter === 'AI_MODIFIED' ? 'selected' : '') + '>AI 融合</option>' +
-              '<option value="PENDING_AI" ' + (rowFilter === 'PENDING_AI' ? 'selected' : '') + '>待确认</option>' +
+              '<option value="AI_MODIFIED" ' + (rowFilter === 'AI_MODIFIED' ? 'selected' : '') + '>AI 定制融合</option>' +
               '<option value="HIGHLIGHT" ' + (rowFilter === 'HIGHLIGHT' ? 'selected' : '') + '>亮点增补</option>' +
               '<option value="NA" ' + (rowFilter === 'NA' ? 'selected' : '') + '>预判不适用</option>' +
             '</select>' +
@@ -1846,10 +1841,7 @@ export function renderSheetGenView(state) {
                 ? '<div class="sg-ai-inline-bar">' +
                     (r.aiTags || []).map(tag => '<span class="pill-status pill-ai" style="height:19px;font-size:11px;padding:0 6px;">' + esc(tag) + '</span>').join('') +
                     (r.aiDiff ? '<button class="btn-link" style="font-size:11.5px;" data-action="sg-toggle-diff" data-row="' + esc(r.id) + '">' + (diffOpen ? '收起' : '对比') + '</button>' : '') +
-                    (r.reviewStatus === 'PENDING_AI'
-                      ? '<button class="btn-link" style="font-size:11.5px;color:var(--brand);" data-action="sg-accept-row-ai" data-row="' + esc(r.id) + '">采纳</button>' +
-                        (!r.isCustomHighlight ? '<button class="btn-link" style="font-size:11.5px;color:var(--text-secondary);" data-action="sg-revert-row-ai" data-row="' + esc(r.id) + '">还原</button>' : '')
-                      : '<span style="font-size:11px;color:#059669;">✓</span>') +
+                    (!r.isCustomHighlight ? '<button class="btn-link" style="font-size:11.5px;color:var(--text-secondary);" data-action="sg-revert-row-ai" data-row="' + esc(r.id) + '">还原标准</button>' : '') +
                   '</div>' +
                   (diffOpen && r.aiDiff
                     ? '<div class="sg-diff-box">' +

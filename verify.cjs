@@ -190,13 +190,10 @@ fs.mkdirSync(outDir, { recursive: true });
     const isRealXlsx = dlBuf[0] === 0x50 && dlBuf[1] === 0x4b && dlStr.includes('Sheet1_定量数据收资表') && dlStr.includes('Sheet2_定性管理制度与案例');
     assert('导出单部门收资表生成真实可打开的三页签 OOXML .xlsx 文件', isRealXlsx, download.suggestedFilename() + ' (' + dlBuf.length + ' bytes)');
 
-    // 7. 验证填报端 AI 口径问答助手
-    await page.locator('[data-action="open-sheet-qa"]').click();
-    await page.waitForSelector('[data-testid="drawer-sheet-qa"]');
-    await page.locator('[data-action="ask-sheet-qa-quick"]').nth(2).click();
-    const qaText = await page.locator('[data-testid="sheet-qa-stream"]').textContent();
-    assert('填报端 AI 口径问答助手结合企业真实组织边界（常州5月投产）精准答复', qaText.includes('常州') && qaText.includes('2026-05'), 'qaLen=' + qaText.length);
-    await page.locator('[data-action="close-modal"]').first().click();
+    // 7. 校验 AI 收资表页头已移除冗余「口径问答」按钮，且左侧部门栏不再显示容易歧义的「待审」字样
+    const hasSheetQaBtn = await page.locator('[data-action="open-sheet-qa"]').count();
+    const railTxt = await page.locator('.sg-dept-rail').textContent();
+    assert('AI 收资表页头已移除口径问答按钮，且部门栏改用「AI 定制」无待审歧义', hasSheetQaBtn === 0 && !railTxt.includes('待审'), JSON.stringify({ hasSheetQaBtn, railTxt: railTxt.slice(0, 60) }));
 
     // 8. 切换到步骤 3 交付分发页并验证版本历史与真同步至路径二
     await page.locator('[data-action="sg-switch-step"][data-val="deliver"]').click();
