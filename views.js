@@ -32,7 +32,8 @@ import {
 import {
   ensureSheetGenInitialized,
   estimateSheetGenOutput,
-  getSheetGenLinkedSystemInfo
+  getSheetGenLinkedSystemInfo,
+  getSuggestedAttachmentsForRow
 } from './sheetgen_engine.js';
 
 export function esc(str) {
@@ -1931,16 +1932,30 @@ export function renderSheetGenView(state) {
     return headerHtml + '<div class="page-content">' + degradedBanner + step1Html + '</div>';
   }
 
-  // ==================== 工作台态：分部门双 Sheet 审校 + 导出/回传/同步闭环 ====================
-    const activeSheetKey = state.ui.sheetGenSheetKey && sg.deptSheets.some(d => d.sheetKey === state.ui.sheetGenSheetKey)
-      ? state.ui.sheetGenSheetKey
-      : (sg.deptSheets[0]?.sheetKey || null);
-    const activeDeptSheet = sg.deptSheets.find(d => d.sheetKey === activeSheetKey) || sg.deptSheets[0];
+  // ==================== 工作台态：总表 + 分部门审校 + 外部收资链接 + AI 解析复核 ====================
+    const isMasterView = state.ui.sheetGenSheetKey === '__ALL__';
+    const activeSheetKey = isMasterView
+      ? '__ALL__'
+      : (state.ui.sheetGenSheetKey && sg.deptSheets.some(d => d.sheetKey === state.ui.sheetGenSheetKey)
+        ? state.ui.sheetGenSheetKey
+        : '__ALL__');
+    const viewingMaster = activeSheetKey === '__ALL__';
+    const activeDeptSheet = viewingMaster ? null : (sg.deptSheets.find(d => d.sheetKey === activeSheetKey) || sg.deptSheets[0]);
     const previewSheet = state.ui.sheetGenPreviewTab || 'QUANT';
     const rowFilter = state.ui.sheetGenRowFilter || 'ALL';
+    const masterDeptFilter = state.ui.sheetGenMasterDeptFilter || 'ALL';
     const kw = (state.ui.sheetGenKeyword || '').trim().toLowerCase();
+    const selectedRowIds = state.ui.sheetGenSelectedRows || [];
 
-    const deptAllRows = (sg.rows || []).filter(r => r.sheetKey === activeSheetKey);
+    const allRows = sg.rows || [];
+    const totalQuantAll = allRows.filter(r => r.sheetType === 'QUANT').length;
+    const totalQualAll = allRows.filter(r => r.sheetType === 'QUAL').length;
+    const totalUploadedAll = allRows.filter(r => (r.collectedAttachments || []).length > 0 || r.externalNote || r.externalNaConfirmed).length;
+    const totalAdoptedAll = allRows.filter(r => r.parseStatus === 'ADOPTED').length;
+
+    const deptAllRows = viewingMaster
+      ? (masterDeptFilter === 'ALL' ? allRows : allRows.filter(r => r.sheetKey === masterDeptFilter))
+      : allRows.filter(r => r.sheetKey === activeSheetKey);
     const quantAll = deptAllRows.filter(r => r.sheetType === 'QUANT');
     const qualAll = deptAllRows.filter(r => r.sheetType === 'QUAL');
     const tabRows = previewSheet === 'QUANT' ? quantAll : qualAll;
@@ -1950,8 +1965,12 @@ export function renderSheetGenView(state) {
       if (rowFilter === 'HIGHLIGHT' && !r.isCustomHighlight) return false;
       if (rowFilter === 'NA' && !r.naPrejudgment) return false;
       if (rowFilter === 'PENDING_AI' && r.reviewStatus !== 'PENDING_AI') return false;
+      if (rowFilter === 'HAS_RESULT' && !((r.collectedAttachments || []).length > 0 || r.parsedResult)) return false;
+      if (rowFilter === 'WAIT_REVIEW' && !(r.parseStatus === 'PARSED' || r.parseStatus === 'WAIT_MANUAL')) return false;
+      if (rowFilter === 'ADOPTED' && r.parseStatus !== 'ADOPTED') return false;
+      if (rowFilter === 'UNUPLOADED' && ((r.collectedAttachments || []).length > 0 || r.parsedResult)) return false;
       if (kw) {
-        const hay = `${r.dpCode} ${r.name} ${r.guidance} ${r.sourceRefs}`.toLowerCase();
+        const hay = `${r.dpCode} ${r.name} ${r.deptName} ${r.guidance} ${r.sourceRefs}`.toLowerCase();
         if (!hay.includes(kw)) return false;
       }
       return true;
@@ -1961,6 +1980,44 @@ export function renderSheetGenView(state) {
     const activePkg = activeDeptSheet
       ? state.packages.find(p => p.level === 1 && (p.packageKey === activeDeptSheet.sheetKey || p.deptId === activeDeptSheet.deptId))
       : null;
+    const scopeAdoptedCnt = deptAllRows.filter(r => r.parseStatus === 'ADOPTED').length;
+    const allFilteredSelected = filteredRows.length > 0 && filteredRows.every(r => selectedRowIds.includes(r.id));
+
+    const renderCollectResultCell = (r) => {
+      const atts = r.collectedAttachments || [];
+      const st = r.parseStatus || 'UNUPLOADED';
+      const pr = r.parsedResult;
+      if (st === 'UNUPLOADED' && atts.length === 0) {
+        return '<div class="stack" style="gap:4px;">' +
+          '<span class="col-label">未回传附件</span>' +
+          '<button class="btn-link" style="font-size:12px;justify-content:flex-start;" data-action="open-sg-portal" data-sheet-key="' + esc(r.sheetKey) + '" data-row="' + esc(r.id) + '">前往传件体验</button>' +
+        '</div>';
+      }
+      const statusBadge = st === 'ADOPTED'
+        ? '<span class="pill-status pill-success" style="height:20px;font-size:11px;">已采纳</span>'
+        : st === 'REJECTED'
+          ? '<span class="pill-status pill-danger" style="height:20px;font-size:11px;">已退回补传</span>'
+          : st === 'WAIT_MANUAL'
+            ? '<span class="pill-status pill-warn" style="height:20px;font-size:11px;">待人工录入</span>'
+            : '<span class="pill-status pill-ai" style="height:20px;font-size:11px;">已解析待复核</span>';
+      let valLine = '';
+      if (pr?.naConfirmed) {
+        valLine = '<div class="sg-parsed-preview">不适用：' + esc((pr.naReason || '').slice(0, 34)) + '</div>';
+      } else if (r.sheetType === 'QUANT') {
+        valLine = pr?.quantValue
+          ? '<div class="sg-parsed-val"><strong>' + esc(pr.quantValue) + '</strong> <span>' + esc(pr.quantUnit || r.stdUnit || '') + '</span></div>'
+          : '<div class="col-label">已收 ' + atts.length + ' 份附件</div>';
+      } else {
+        valLine = pr?.qualText
+          ? '<div class="sg-parsed-preview" title="' + esc(pr.qualText) + '">' + esc(pr.qualText.slice(0, 42)) + (pr.qualText.length > 42 ? '…' : '') + '</div>'
+          : '<div class="col-label">已收 ' + atts.length + ' 份附件</div>';
+      }
+      return '<div class="stack" style="gap:4px;">' +
+        '<div class="inline-gap" style="gap:6px;flex-wrap:wrap;">' + statusBadge + '<span class="col-label">' + atts.length + ' 份附件</span></div>' +
+        valLine +
+        '<button class="btn-link" style="font-size:12px;justify-content:flex-start;" data-action="open-sg-parse-review" data-row="' + esc(r.id) + '" data-testid="btn-parse-review-' + esc(r.id) + '">' + (st === 'WAIT_MANUAL' ? '对照录入' : '查看解析 / 复核') + '</button>' +
+      '</div>';
+    };
 
     const step2Html = '<div class="sg-review-layout" data-testid="sg-step-review">' +
       '<div class="sg-dept-rail">' +
@@ -1968,10 +2025,24 @@ export function renderSheetGenView(state) {
           '<strong>部门（' + sg.deptSheets.length + '）</strong>' +
           '<button class="sys-icon-btn" style="width:24px;height:24px;" title="新增部门" data-action="open-sg-dept-modal" data-mode="add" data-testid="btn-sg-dept-add"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
         '</div>' +
+        '<div class="sg-master-pin">' +
+          '<div class="sg-dept-card sg-master-card ' + (viewingMaster ? 'active' : '') + '" role="button" tabindex="0" data-action="preview-dept-sheet" data-sheet-key="__ALL__" data-testid="btn-sg-master-sheet">' +
+            '<div class="sg-dept-card-top">' +
+              '<strong>全部部门（总表）</strong>' +
+              (totalUploadedAll > 0 ? '<span class="sg-link-dot active" title="已回收 ' + totalUploadedAll + ' 项">回传 ' + totalUploadedAll + '</span>' : '') +
+            '</div>' +
+            '<div class="sg-dept-card-meta">' +
+              '<span>定量 ' + totalQuantAll + ' · 定性 ' + totalQualAll + '</span>' +
+              '<span>' + (totalAdoptedAll > 0 ? '已采纳 ' + totalAdoptedAll : sg.deptSheets.length + ' 个部门') + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
         '<div class="sg-rail-list">' +
           sg.deptSheets.map(ds => {
             const isSel = ds.sheetKey === activeSheetKey;
-            return '<div class="sg-dept-card ' + (isSel ? 'active' : '') + '" role="button" tabindex="0" data-action="preview-dept-sheet" data-sheet-key="' + esc(ds.sheetKey) + '" data-dept="' + esc(ds.deptId) + '">' +
+            const totalDsRows = ds.quantCount + ds.qualCount;
+            const hasLink = !!ds.shareLink?.active;
+            return '<div class="sg-dept-card ' + (isSel ? 'active' : '') + '" role="button" tabindex="0" data-action="preview-dept-sheet" data-sheet-key="' + esc(ds.sheetKey) + '" data-dept="' + esc(ds.deptId) + '" data-testid="dept-card-' + esc(ds.sheetKey) + '">' +
               '<div class="sg-dept-card-top">' +
                 '<strong class="cell-ellipsis" style="max-width:138px;" title="' + esc(ds.deptName) + '">' + esc(ds.deptName) + '</strong>' +
                 '<div class="sg-dept-ops">' +
@@ -1983,6 +2054,12 @@ export function renderSheetGenView(state) {
                 '<span>定量 ' + ds.quantCount + ' · 定性 ' + ds.qualCount + '</span>' +
                 '<span>' + esc(ds.owner) + '</span>' +
               '</div>' +
+              ((hasLink || ds.uploadedCount > 0)
+                ? '<div class="sg-dept-card-link">' +
+                    (hasLink ? '<span class="sg-link-dot active">已发链</span>' : '<span class="sg-link-dot">未发链</span>') +
+                    '<span>回传 ' + (ds.uploadedCount || 0) + '/' + totalDsRows + (ds.adoptedCount ? ' · 采纳 ' + ds.adoptedCount : '') + '</span>' +
+                  '</div>'
+                : '') +
             '</div>';
           }).join('') +
         '</div>' +
@@ -1990,16 +2067,38 @@ export function renderSheetGenView(state) {
 
       '<div class="sg-sheet-main">' +
         '<div class="sg-sheet-header">' +
-          '<div class="inline-gap">' +
-            '<strong style="font-size:14.5px;">' + esc(activeDeptSheet?.deptName || '') + '</strong>' +
-            '<span class="code-mono">' + esc(activeDeptSheet?.fileName || '') + '</span>' +
+          '<div class="inline-gap" style="min-width:0;overflow:hidden;">' +
+            '<strong style="font-size:14.5px;white-space:nowrap;">' + esc(viewingMaster ? '全部部门（总表）' : (activeDeptSheet?.deptName || '')) + '</strong>' +
+            (!viewingMaster ? '<span class="code-mono cell-ellipsis" style="max-width:220px;" title="' + esc(activeDeptSheet?.fileName || '') + '">' + esc(activeDeptSheet?.fileName || '') + '</span>' : '<span class="col-label" style="white-space:nowrap;">共 ' + allRows.length + ' 项</span>') +
           '</div>' +
           '<div class="inline-gap">' +
-            '<button class="btn btn-sm" data-action="open-sheet-row-add" data-sheet-key="' + esc(activeSheetKey) + '">+ 新增</button>' +
-            '<button class="btn btn-sm" data-action="export-single-sheet" data-ds="' + esc(activeDeptSheet?.id || '') + '" data-testid="btn-export-single-xlsx">导出 Excel</button>' +
-            '<button class="btn btn-sm" data-action="open-excel-import" data-pkg="' + esc(activePkg?.id || state.packages[0]?.id || '') + '" data-testid="btn-import-single-xlsx">导入回传</button>' +
+            (viewingMaster
+              ? '<button class="btn btn-sm btn-primary" data-action="open-sg-link-modal" data-sheet-key="__ALL__" data-testid="btn-sg-batch-links">各部门收资链接</button>' +
+                '<button class="btn btn-sm" data-action="open-sheet-row-add" data-sheet-key="' + esc(sg.deptSheets[0]?.sheetKey || '') + '">+ 新增</button>' +
+                '<button class="btn btn-sm" data-action="export-master-sheet" data-testid="btn-export-master-xlsx">导出总表</button>'
+              : '<button class="btn btn-sm btn-primary" data-action="open-sg-link-modal" data-sheet-key="' + esc(activeSheetKey) + '" data-testid="btn-sg-dept-link">' + (activeDeptSheet?.shareLink?.active ? '管理收资链接' : '生成收资链接') + '</button>' +
+                '<button class="btn btn-sm" data-action="open-sg-portal" data-sheet-key="' + esc(activeSheetKey) + '" data-testid="btn-sg-open-portal">部门上传页</button>' +
+                '<button class="btn btn-sm" data-action="open-sheet-row-add" data-sheet-key="' + esc(activeSheetKey) + '">+ 新增</button>' +
+                '<button class="btn btn-sm" data-action="export-single-sheet" data-ds="' + esc(activeDeptSheet?.id || '') + '" data-testid="btn-export-single-xlsx">导出 Excel</button>' +
+                '<button class="btn btn-sm" data-action="open-excel-import" data-pkg="' + esc(activePkg?.id || state.packages[0]?.id || '') + '" data-testid="btn-import-single-xlsx">导入回传</button>') +
+            (scopeAdoptedCnt > 0
+              ? '<button class="btn btn-sm" data-action="sg-sync-adopted" data-sheet-key="' + esc(activeSheetKey) + '" data-testid="btn-sg-sync-adopted">同步已采纳结果（' + scopeAdoptedCnt + '）</button>'
+              : '') +
           '</div>' +
         '</div>' +
+
+        (viewingMaster && selectedRowIds.length > 0
+          ? '<div class="sg-batch-bar" data-testid="sg-master-batch-bar">' +
+              '<span>已选 <strong>' + selectedRowIds.length + '</strong> 项指标</span>' +
+              '<div class="inline-gap" style="gap:8px;">' +
+                '<select class="select" id="sg-batch-dept-select" style="height:30px;width:168px;font-size:12.5px;">' +
+                  sg.deptSheets.map(ds => '<option value="' + esc(ds.sheetKey) + '">' + esc(ds.deptName) + '</option>').join('') +
+                '</select>' +
+                '<button class="btn btn-sm btn-primary" data-action="sg-batch-move-dept" data-testid="btn-sg-batch-move">批量修改所属部门</button>' +
+                '<button class="btn-link" style="font-size:12px;" data-action="sg-clear-row-sel">取消选择</button>' +
+              '</div>' +
+            '</div>'
+          : '') +
 
         '<div class="sg-sheet-toolbar">' +
           '<div class="segmented" style="height:32px;">' +
@@ -2007,13 +2106,22 @@ export function renderSheetGenView(state) {
             '<button class="segmented-item ' + (previewSheet === 'QUAL' ? 'active' : '') + '" style="height:26px;font-size:12.5px;" data-action="sheetgen-preview-tab" data-val="QUAL" data-testid="tab-sheet-qual">定性表 (' + qualAll.length + ')</button>' +
           '</div>' +
           '<div class="inline-gap" style="gap:8px;">' +
-            '<select class="select" style="height:30px;width:124px;font-size:12px;" data-action="sg-filter-rows">' +
+            (viewingMaster
+              ? '<select class="select" style="height:30px;width:138px;font-size:12px;" data-action="sg-filter-master-dept" data-testid="select-master-dept-filter">' +
+                  '<option value="ALL" ' + (masterDeptFilter === 'ALL' ? 'selected' : '') + '>全部部门 (' + sg.deptSheets.length + ')</option>' +
+                  sg.deptSheets.map(ds => '<option value="' + esc(ds.sheetKey) + '" ' + (masterDeptFilter === ds.sheetKey ? 'selected' : '') + '>' + esc(ds.deptName) + '</option>').join('') +
+                '</select>'
+              : '') +
+            '<select class="select" style="height:30px;width:132px;font-size:12px;" data-action="sg-filter-rows">' +
               '<option value="ALL" ' + (rowFilter === 'ALL' ? 'selected' : '') + '>全部 (' + tabRows.length + ')</option>' +
+              '<option value="WAIT_REVIEW" ' + (rowFilter === 'WAIT_REVIEW' ? 'selected' : '') + '>待复核结果</option>' +
+              '<option value="ADOPTED" ' + (rowFilter === 'ADOPTED' ? 'selected' : '') + '>已采纳结果</option>' +
+              '<option value="UNUPLOADED" ' + (rowFilter === 'UNUPLOADED' ? 'selected' : '') + '>未回传附件</option>' +
               '<option value="AI_MODIFIED" ' + (rowFilter === 'AI_MODIFIED' ? 'selected' : '') + '>AI 定制融合</option>' +
               '<option value="HIGHLIGHT" ' + (rowFilter === 'HIGHLIGHT' ? 'selected' : '') + '>亮点增补</option>' +
               '<option value="NA" ' + (rowFilter === 'NA' ? 'selected' : '') + '>预判不适用</option>' +
             '</select>' +
-            '<input class="input" style="height:30px;width:176px;font-size:12px;" placeholder="搜索指标 / 来源" value="' + esc(state.ui.sheetGenKeyword || '') + '" data-action="sg-search-rows" />' +
+            '<input class="input" style="height:30px;width:176px;font-size:12px;" placeholder="搜索指标 / 部门 / 来源" value="' + esc(state.ui.sheetGenKeyword || '') + '" data-action="sg-search-rows" />' +
           '</div>' +
         '</div>' +
 
@@ -2021,12 +2129,27 @@ export function renderSheetGenView(state) {
           ? '<div class="empty-panel" style="padding:40px 20px;"><div class="empty-title">暂无匹配项</div><button class="btn btn-sm" data-action="sg-reset-row-filter">重置</button></div>'
           : '<div class="table-wrap sg-main-table-wrap" data-testid="sheet-preview-box"><table class="cloud-table sg-review-table"><thead><tr>' +
             (previewSheet === 'QUANT'
-              ? '<th style="width:165px;">指标</th><th style="min-width:240px;">口径与填报提示</th><th style="width:130px;">单位与边界</th><th style="width:102px;">历史参考</th><th style="width:155px;">必交底稿</th><th style="width:130px;">来源</th><th class="sg-sticky-act" style="width:84px;">操作</th>'
-              : '<th style="width:190px;">定性收资项</th><th style="min-width:270px;">采集要点与填报引导</th><th style="width:185px;">必交材料</th><th style="width:150px;">来源</th><th class="sg-sticky-act" style="width:84px;">操作</th>'
+              ? (viewingMaster ? '<th style="width:36px;"><input type="checkbox" ' + (allFilteredSelected ? 'checked' : '') + ' data-action="sg-toggle-select-all" /></th>' : '') +
+                '<th style="width:165px;">指标</th>' +
+                (viewingMaster ? '<th style="width:146px;">所属部门</th>' : '') +
+                '<th style="min-width:220px;">口径与填报提示</th><th style="width:126px;">单位与边界</th><th style="width:96px;">历史参考</th><th style="width:180px;">回收附件与解析结果</th><th style="width:142px;">必交底稿</th><th style="width:122px;">来源</th><th class="sg-sticky-act" style="width:84px;">操作</th>'
+              : (viewingMaster ? '<th style="width:36px;"><input type="checkbox" ' + (allFilteredSelected ? 'checked' : '') + ' data-action="sg-toggle-select-all" /></th>' : '') +
+                '<th style="width:185px;">定性收资项</th>' +
+                (viewingMaster ? '<th style="width:146px;">所属部门</th>' : '') +
+                '<th style="min-width:240px;">采集要点与填报引导</th><th style="width:205px;">回收附件与生成描述</th><th style="width:165px;">必交材料</th><th style="width:136px;">来源</th><th class="sg-sticky-act" style="width:84px;">操作</th>'
             ) +
             '</tr></thead><tbody>' +
             filteredRows.map(r => {
               const diffOpen = expandedDiffs.includes(r.id);
+              const isChecked = selectedRowIds.includes(r.id);
+              const deptSelectCell = viewingMaster
+                ? '<td><select class="select sg-inline-dept-select" data-action="sg-change-row-dept" data-row="' + esc(r.id) + '" data-testid="select-row-dept-' + esc(r.id) + '">' +
+                    sg.deptSheets.map(ds => '<option value="' + esc(ds.sheetKey) + '" ' + (ds.sheetKey === r.sheetKey ? 'selected' : '') + '>' + esc(ds.deptName) + '</option>').join('') +
+                  '</select></td>'
+                : '';
+              const checkCell = viewingMaster
+                ? '<td><input type="checkbox" ' + (isChecked ? 'checked' : '') + ' data-action="sg-toggle-row-sel" data-row="' + esc(r.id) + '" /></td>'
+                : '';
               const aiBar = r.aiModified
                 ? '<div class="sg-ai-inline-bar">' +
                     (r.aiTags || []).map(tag => '<span class="pill-status pill-ai" style="height:19px;font-size:11px;padding:0 6px;">' + esc(tag) + '</span>').join('') +
@@ -2056,7 +2179,9 @@ export function renderSheetGenView(state) {
                   ? r.orgScope.map(o => '<span class="cloud-tag org" style="height:19px;font-size:11px;padding:0 5px;">' + esc(o.name.replace(/生产基地|组装车间/, '')) + '</span>').join('')
                   : '<span class="cloud-tag" style="height:19px;font-size:11px;">' + esc(r.orgName || '全集团') + '</span>';
                 return '<tr class="' + (r.aiModified ? 'sg-row-ai' : '') + '" data-row-id="' + esc(r.id) + '">' +
+                  checkCell +
                   '<td><div class="stack" style="gap:3px;"><strong style="font-size:12.5px;line-height:1.35;">' + esc(r.name) + '</strong><span class="code-mono">' + esc(r.dpCode) + '</span></div></td>' +
+                  deptSelectCell +
                   '<td><div class="stack" style="gap:5px;"><div style="font-size:12.5px;line-height:1.5;">' + esc(r.guidance) + '</div>' + aiBar + '</div></td>' +
                   '<td><div class="stack" style="gap:4px;">' +
                     '<strong style="font-size:12.5px;">' + esc(r.stdUnit || '-') + '</strong>' +
@@ -2067,6 +2192,7 @@ export function renderSheetGenView(state) {
                     '<span>24: <strong>' + esc(r.history2024 || '-') + '</strong></span>' +
                     '<span>25: <strong>' + esc(r.history2025 || '-') + '</strong></span>' +
                   '</div></td>' +
+                  '<td>' + renderCollectResultCell(r) + '</td>' +
                   '<td style="font-size:12px;line-height:1.45;">' + esc((r.requiredEvidences || []).join('；')) + '</td>' +
                   '<td>' + sourceCell + '</td>' +
                   '<td class="sg-sticky-act">' + actionCell + '</td>' +
@@ -2074,11 +2200,14 @@ export function renderSheetGenView(state) {
               }
 
               return '<tr class="' + (r.aiModified ? 'sg-row-ai' : '') + '" data-row-id="' + esc(r.id) + '">' +
+                checkCell +
                 '<td><div class="stack" style="gap:4px;">' +
                   '<strong style="font-size:12.5px;line-height:1.35;">' + esc(r.name) + '</strong>' +
                   '<div class="inline-gap" style="gap:5px;"><span class="code-mono">' + esc(r.dpCode) + '</span>' + (r.naPrejudgment ? '<span class="pill-status pill-info" style="height:19px;font-size:11px;padding:0 6px;">预判不适用</span>' : '') + '</div>' +
                 '</div></td>' +
+                deptSelectCell +
                 '<td><div class="stack" style="gap:5px;"><div style="font-size:12.5px;line-height:1.5;">' + esc(r.guidance) + '</div>' + aiBar + '</div></td>' +
+                '<td>' + renderCollectResultCell(r) + '</td>' +
                 '<td style="font-size:12px;line-height:1.45;">' + esc((r.requiredEvidences || []).join('；')) + '</td>' +
                 '<td>' + sourceCell + '</td>' +
                 '<td class="sg-sticky-act">' + actionCell + '</td>' +
@@ -2090,4 +2219,182 @@ export function renderSheetGenView(state) {
     '</div>';
 
     return headerHtml + '<div class="page-content">' + degradedBanner + step2Html + '</div>';
+}
+
+// ==================== 部门专属外部收资上传页（独立轻量门户视角） ====================
+export function renderExternalCollectPortal(state) {
+  const sg = ensureSheetGenInitialized(state);
+  const portal = state.ui.externalPortal;
+  if (!portal) return '';
+  const ds = (sg.deptSheets || []).find(s => s.sheetKey === portal.sheetKey);
+  if (!ds) return '';
+  const link = ds.shareLink;
+  const allDeptRows = (sg.rows || []).filter(r => r.sheetKey === ds.sheetKey);
+  const quantRows = allDeptRows.filter(r => r.sheetType === 'QUANT');
+  const qualRows = allDeptRows.filter(r => r.sheetType === 'QUAL');
+  const activeTab = portal.tab || 'QUANT';
+  const tabRows = activeTab === 'QUANT' ? quantRows : qualRows;
+  const doneCount = allDeptRows.filter(r => (r.collectedAttachments || []).length > 0 || r.externalNote || r.externalNaConfirmed).length;
+  const totalCount = allDeptRows.length;
+  const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+  const linkActive = !link || link.active !== false;
+  const lockedByCode = link?.requireCode && !portal.verified;
+
+  const topBar = '<header class="ext-portal-header">' +
+    '<div class="ext-portal-brand">' +
+      '<div class="sider-logo-mark">C</div>' +
+      '<div class="stack" style="gap:1px;">' +
+        '<div class="inline-gap" style="gap:8px;">' +
+          '<strong style="font-size:15px;">' + esc(state.batch?.companyName || '') + ' · ' + esc(ds.deptName) + ' ESG 收资表</strong>' +
+          '<span class="pill-status pill-info">部门专属链接视角</span>' +
+        '</div>' +
+        '<span class="col-label">截止日期：' + esc(link?.expiresAt || state.batch?.deadline || '2026-12-30') + ' · 仅展示本部门指标，数据严格隔离</span>' +
+      '</div>' +
+    '</div>' +
+    '<div class="inline-gap">' +
+      '<button class="btn btn-sm" data-action="close-sg-portal" data-testid="btn-exit-portal">返回碳云工作台</button>' +
+    '</div>' +
+  '</header>';
+
+  if (!linkActive) {
+    return '<div class="ext-portal-shell" data-testid="external-collect-portal">' + topBar +
+      '<div class="ext-portal-body">' +
+        '<div class="empty-panel" style="max-width:520px;margin:48px auto;">' +
+          '<div class="empty-title">该部门收资链接已停用或过期</div>' +
+          '<div class="col-label">请联系 ESG 统筹人重新开启或延长有效期。</div>' +
+          '<div class="inline-gap" style="margin-top:14px;"><button class="btn btn-primary" data-action="close-sg-portal">返回工作台</button></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  if (lockedByCode) {
+    return '<div class="ext-portal-shell" data-testid="external-collect-portal">' + topBar +
+      '<div class="ext-portal-body">' +
+        '<div class="panel-card" style="max-width:460px;margin:48px auto;">' +
+          '<div class="panel-head"><strong>身份核验 · ' + esc(ds.deptName) + '</strong></div>' +
+          '<div class="panel-body stack" style="gap:12px;">' +
+            '<div class="form-item">' +
+              '<label class="form-label required">提取码（演示提取码：' + esc(link.accessCode) + '）</label>' +
+              '<input class="input" id="ext-access-code" value="' + esc(link.accessCode) + '" placeholder="请输入 4 位提取码" />' +
+            '</div>' +
+            '<div class="form-item">' +
+              '<label class="form-label required">填报人姓名</label>' +
+              '<input class="input" id="ext-submitter-name" value="' + esc(portal.submitterName || ds.owner || '') + '" placeholder="请输入姓名以便留痕" />' +
+            '</div>' +
+            '<div class="inline-gap" style="justify-content:flex-end;">' +
+              '<button class="btn" data-action="close-sg-portal">取消</button>' +
+              '<button class="btn btn-primary" data-action="verify-sg-portal" data-testid="btn-verify-portal">进入上传页面</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  return '<div class="ext-portal-shell" data-testid="external-collect-portal">' +
+    topBar +
+    '<div class="ext-portal-body">' +
+      '<div class="ext-portal-summary">' +
+        '<div class="stack" style="gap:6px;flex:1;min-width:220px;">' +
+          '<div class="inline-gap" style="justify-content:space-between;">' +
+            '<strong>本部门资料回传进度：' + doneCount + ' / ' + totalCount + ' 项（' + pct + '%）</strong>' +
+            '<span class="col-label">填报人：' + esc(portal.submitterName || ds.owner || '部门经办人') + '</span>' +
+          '</div>' +
+          '<div class="bar-track"><div class="bar-fill" style="width:' + pct + '%;"></div></div>' +
+        '</div>' +
+        '<div class="inline-gap" style="flex-shrink:0;">' +
+          '<button class="btn btn-sm" data-action="ext-batch-sample-upload" data-sheet-key="' + esc(ds.sheetKey) + '" data-testid="btn-ext-batch-upload">一键批量上传并自动归类</button>' +
+          '<button class="btn btn-sm btn-primary" data-action="ext-submit-all" data-sheet-key="' + esc(ds.sheetKey) + '" data-testid="btn-ext-submit-all">提交全部并触发解析</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="ext-portal-tabs">' +
+        '<div class="segmented" style="height:34px;">' +
+          '<button class="segmented-item ' + (activeTab === 'QUANT' ? 'active' : '') + '" style="height:28px;" data-action="ext-portal-tab" data-val="QUANT" data-testid="ext-tab-quant">定量指标 (' + quantRows.length + ')</button>' +
+          '<button class="segmented-item ' + (activeTab === 'QUAL' ? 'active' : '') + '" style="height:28px;" data-action="ext-portal-tab" data-val="QUAL" data-testid="ext-tab-qual">定性指标 (' + qualRows.length + ')</button>' +
+        '</div>' +
+        '<span class="col-label">逐项上传对应凭证或说明文件，提交后系统自动提取定量数值或生成定性描述</span>' +
+      '</div>' +
+
+      '<div class="ext-card-list">' +
+        tabRows.map((r, idx) => {
+          const atts = r.collectedAttachments || [];
+          const samples = getSuggestedAttachmentsForRow(r);
+          const isAdopted = r.parseStatus === 'ADOPTED';
+          const isRejected = r.parseStatus === 'REJECTED';
+          const isParsed = r.parseStatus === 'PARSED' || r.parseStatus === 'WAIT_MANUAL';
+          const highlight = portal.focusRowId === r.id;
+          return '<div class="ext-ind-card ' + (highlight ? 'focused ' : '') + (isRejected ? 'rejected ' : '') + (isAdopted ? 'locked' : '') + '" data-testid="ext-card-' + esc(r.id) + '">' +
+            '<div class="ext-ind-head">' +
+              '<div class="inline-gap" style="gap:8px;flex-wrap:wrap;">' +
+                '<span class="ext-seq">' + (idx + 1) + '</span>' +
+                '<strong style="font-size:14px;">' + esc(r.name) + '</strong>' +
+                '<span class="code-mono">' + esc(r.dpCode) + '</span>' +
+                (r.sheetType === 'QUANT' && r.stdUnit ? '<span class="cloud-tag">单位：' + esc(r.stdUnit) + '</span>' : '') +
+                (link?.showHistoryRef !== false && r.sheetType === 'QUANT' && r.history2025 && r.history2025 !== '-' ? '<span class="cloud-tag">2025参考：' + esc(r.history2025) + '</span>' : '') +
+              '</div>' +
+              '<div>' +
+                (isAdopted
+                  ? '<span class="pill-status pill-success">已采纳锁定</span>'
+                  : isRejected
+                    ? '<span class="pill-status pill-danger">已退回请补传</span>'
+                    : isParsed
+                      ? '<span class="pill-status pill-info">已提交解析</span>'
+                      : atts.length > 0
+                        ? '<span class="pill-status pill-warn">已选 ' + atts.length + ' 份待提交</span>'
+                        : '<span class="pill-status pill-neutral">待上传</span>') +
+              '</div>' +
+            '</div>' +
+            (isRejected && r.returnRejectReason
+              ? '<div class="alert-bar danger" style="margin:0;"><span>退回原因：' + esc(r.returnRejectReason) + '</span></div>'
+              : '') +
+            '<div class="ext-ind-guide">' +
+              '<div><strong>填报口径：</strong>' + esc(r.guidance) + '</div>' +
+              '<div class="col-label" style="margin-top:4px;"><strong>建议上传底稿：</strong>' + esc((r.requiredEvidences || []).join('；') || '对应统计周期原始单据或制度证明') + '</div>' +
+            '</div>' +
+            '<div class="ext-upload-area">' +
+              '<div class="inline-gap" style="justify-content:space-between;flex-wrap:wrap;">' +
+                '<div class="inline-gap" style="gap:8px;flex-wrap:wrap;">' +
+                  '<label class="btn btn-sm ' + (isAdopted ? 'disabled' : '') + '" style="cursor:' + (isAdopted ? 'not-allowed' : 'pointer') + ';">' +
+                    '<input type="file" multiple ' + (isAdopted ? 'disabled' : '') + ' style="display:none;" data-action="ext-file-input" data-row="' + esc(r.id) + '" />' +
+                    '+ 选择本地附件' +
+                  '</label>' +
+                  samples.map((s, si) =>
+                    '<button class="btn btn-sm" ' + (isAdopted ? 'disabled' : '') + ' data-action="ext-add-sample-att" data-row="' + esc(r.id) + '" data-sample-idx="' + si + '" data-testid="btn-ext-sample-' + esc(r.id) + '-' + si + '">模拟上传：' + esc(s.fileName.slice(0, 18)) + (s.fileName.length > 18 ? '…' : '') + '</button>'
+                  ).join('') +
+                '</div>' +
+                (!isAdopted
+                  ? '<label class="inline-gap" style="gap:5px;font-size:12px;cursor:pointer;"><input type="checkbox" ' + (r.externalNaConfirmed ? 'checked' : '') + ' data-action="ext-toggle-na" data-row="' + esc(r.id) + '" /><span>本项不适用</span></label>'
+                  : '') +
+              '</div>' +
+              (atts.length > 0
+                ? '<div class="ext-att-list">' +
+                    atts.map(a =>
+                      '<div class="ext-att-chip">' +
+                        '<span class="ext-file-tag">' + esc(a.fileType || '文件') + '</span>' +
+                        '<span>' + esc(a.fileName) + '</span>' +
+                        '<span class="col-label">' + esc(a.sizeText || '') + '</span>' +
+                        (!isAdopted ? '<button class="btn-link danger" style="font-size:12px;" data-action="ext-remove-att" data-row="' + esc(r.id) + '" data-att="' + esc(a.id) + '">×</button>' : '') +
+                      '</div>'
+                    ).join('') +
+                  '</div>'
+                : '') +
+              (r.externalNaConfirmed
+                ? '<input class="input" style="height:34px;font-size:12.5px;" placeholder="请填写不适用原因" ' + (isAdopted ? 'disabled' : '') + ' value="' + esc(r.externalNaReason || '') + '" data-action="ext-edit-na-reason" data-row="' + esc(r.id) + '" />'
+                : '<div class="ext-note-row">' +
+                    (r.sheetType === 'QUANT'
+                      ? '<input class="input" style="height:34px;width:210px;font-size:12.5px;" placeholder="选填：已知汇总数值（' + esc(r.stdUnit || '单位') + '）" ' + (isAdopted ? 'disabled' : '') + ' value="' + esc(r.externalManualValue || '') + '" data-action="ext-edit-manual-val" data-row="' + esc(r.id) + '" />'
+                      : '') +
+                    '<input class="input" style="height:34px;flex:1;font-size:12.5px;" placeholder="选填：补充说明口径、统计范围或执行亮点" ' + (isAdopted ? 'disabled' : '') + ' value="' + esc(r.externalNote || '') + '" data-action="ext-edit-note" data-row="' + esc(r.id) + '" />' +
+                    (!isAdopted
+                      ? '<button class="btn btn-sm btn-primary" data-action="ext-submit-row" data-row="' + esc(r.id) + '" data-testid="btn-ext-submit-' + esc(r.id) + '">提交此项</button>'
+                      : '') +
+                  '</div>') +
+            '</div>' +
+          '</div>';
+        }).join('') +
+      '</div>' +
+    '</div>' +
+  '</div>';
 }

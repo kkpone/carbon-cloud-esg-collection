@@ -650,7 +650,11 @@ export function computeSheetGenerationResult(state, forceAiAvailable = null) {
         exportStatus: prev?.exportStatus || 'NOT_EXPORTED',
         lastExportAt: prev?.lastExportAt || '',
         syncedToTask: prev?.syncedToTask || false,
-        returnStatus: prev?.returnStatus || 'WAITING'
+        returnStatus: prev?.returnStatus || 'WAITING',
+        shareLink: prev?.shareLink || null,
+        uploadedCount: 0,
+        parsedCount: 0,
+        adoptedCount: 0
       });
     }
     const ds = sheetMap.get(row.sheetKey);
@@ -660,6 +664,9 @@ export function computeSheetGenerationResult(state, forceAiAvailable = null) {
     if (row.isCustomHighlight) ds.highlightCount++;
     if (row.reviewStatus === 'PENDING_AI') ds.pendingAiCount++;
     if (row.priority === 'P0') ds.p0Count++;
+    if ((row.collectedAttachments || []).length > 0 || row.externalNote || row.externalNaConfirmed) ds.uploadedCount++;
+    if (row.parseStatus === 'PARSED' || row.parseStatus === 'ADOPTED') ds.parsedCount++;
+    if (row.parseStatus === 'ADOPTED') ds.adoptedCount++;
   }
 
   const deptSheets = [...sheetMap.values()];
@@ -797,7 +804,11 @@ export function recomputeDeptSheetCounts(state) {
       exportStatus: prev?.exportStatus || 'NOT_EXPORTED',
       lastExportAt: prev?.lastExportAt || '',
       syncedToTask: prev?.syncedToTask || false,
-      returnStatus: prev?.returnStatus || 'WAITING'
+      returnStatus: prev?.returnStatus || 'WAITING',
+      shareLink: prev?.shareLink || null,
+      uploadedCount: list.filter(r => (r.collectedAttachments || []).length > 0 || r.externalNote || r.externalNaConfirmed).length,
+      parsedCount: list.filter(r => r.parseStatus === 'PARSED' || r.parseStatus === 'ADOPTED').length,
+      adoptedCount: list.filter(r => r.parseStatus === 'ADOPTED').length
     });
   }
   sg.deptSheets = nextSheets;
@@ -1026,4 +1037,440 @@ export function answerSheetQa(state, sheetKey, question) {
 
   const fwNames = (state.batch?.selectedFrameworks || []).map(c => FRAMEWORKS.find(f => f.code === c)?.name || c).slice(0, 3).join('、');
   return `【AI 口径解答】\n针对您的问题「${q}」，结合本项目适用标准（${fwNames || '通用准则'}）及合并范围（${orgsText || '全集团'}）：\n1. 填报口径以各主体独立计量台账或权威结算单为准，禁止主观估填；\n2. 若涉及跨基地分摊或部分月份投产，请在备注列注明分摊依据并附对应月份原始凭证；\n3. 当前部门共有 ${rows.length} 项收资任务，您可直接输入具体指标编码或名称获取逐项填报细则。`;
+}
+
+// ==================== 收资表总表调部门、外部专属链接、附件回传与 AI 解析 ====================
+
+const SAMPLE_ATTACHMENT_TEMPLATES = {
+  QUANT_ENERGY: [
+    { fileName: '2026年度各厂区电费与燃气结算汇总单.pdf', fileType: 'PDF', sizeText: '2.4 MB', pageCount: 14, pageRef: '第 3 页 · 汇总表' },
+    { fileName: '2026年能源消耗月度统计台账.xlsx', fileType: 'Excel', sizeText: '486 KB', pageCount: 3, pageRef: 'Sheet1 · 年度合计' }
+  ],
+  QUANT_EMISSION: [
+    { fileName: '2026年度温室气体排放核查报告（第三方）.pdf', fileType: 'PDF', sizeText: '5.1 MB', pageCount: 38, pageRef: '第 12 页 · 表4-2' },
+    { fileName: 'ISO14064碳排放盘查清册_2026.xlsx', fileType: 'Excel', sizeText: '612 KB', pageCount: 5, pageRef: '总表 · 排放汇总' }
+  ],
+  QUANT_HR: [
+    { fileName: '2026年度员工结构与培训学时统计花名册.xlsx', fileType: 'Excel', sizeText: '1.2 MB', pageCount: 4, pageRef: '年度汇总页' },
+    { fileName: '人力资源年度盘点签批扫描件.pdf', fileType: 'PDF', sizeText: '1.8 MB', pageCount: 6, pageRef: '第 2 页 · 盖章页' }
+  ],
+  QUANT_WASTE: [
+    { fileName: '2026年危险废物合规转移联单合集.pdf', fileType: 'PDF', sizeText: '3.6 MB', pageCount: 22, pageRef: '第 1 页 · 转移台账汇总' }
+  ],
+  QUANT_SUPPLY: [
+    { fileName: '2026年度供应商ESG审核与准入统计台账.xlsx', fileType: 'Excel', sizeText: '740 KB', pageCount: 2, pageRef: '审核统计表' }
+  ],
+  QUAL_POLICY: [
+    { fileName: '公司ESG与可持续发展管理制度（2026修订版）.pdf', fileType: 'PDF', sizeText: '2.9 MB', pageCount: 26, pageRef: '第 4-7 页 · 治理架构与职责' },
+    { fileName: '2026年度董事会ESG专题审议会议纪要.docx', fileType: 'Word', sizeText: '620 KB', pageCount: 5, pageRef: '第 2 页 · 决议事项' }
+  ],
+  QUAL_CERT: [
+    { fileName: 'ISO14001与ISO45001管理体系认证证书.pdf', fileType: 'PDF', sizeText: '1.4 MB', pageCount: 2, pageRef: '第 1 页 · 证书有效期' },
+    { fileName: '2026年度安全环保专项排查与演练总结报告.docx', fileType: 'Word', sizeText: '1.9 MB', pageCount: 11, pageRef: '第 6 页 · 年度成效' }
+  ],
+  QUAL_HR: [
+    { fileName: '员工权益保障与多元化雇佣管理规定.pdf', fileType: 'PDF', sizeText: '1.7 MB', pageCount: 15, pageRef: '第 3 页 · 薪酬与反歧视条款' },
+    { fileName: '2026年度员工满意度调研与培训实施简报.pdf', fileType: 'PDF', sizeText: '2.1 MB', pageCount: 9, pageRef: '第 5 页 · 实施成果' }
+  ],
+  QUAL_SUPPLY: [
+    { fileName: '供应商行为准则与ESG尽职调查办法.pdf', fileType: 'PDF', sizeText: '2.2 MB', pageCount: 18, pageRef: '第 5 页 · 准入与退出机制' }
+  ]
+};
+
+export function getSuggestedAttachmentsForRow(row) {
+  const hay = ((row?.name || '') + ' ' + (row?.dpCode || '') + ' ' + (row?.deptName || '')).toLowerCase();
+  if (row?.sheetType === 'QUANT') {
+    if (/温室气体|范围1|范围2|范围3|排放|碳/.test(hay)) return SAMPLE_ATTACHMENT_TEMPLATES.QUANT_EMISSION;
+    if (/危废|废水|废气|氮氧化物|污染物|水/.test(hay)) return SAMPLE_ATTACHMENT_TEMPLATES.QUANT_WASTE;
+    if (/员工|培训|工伤|女性|流失|人力/.test(hay)) return SAMPLE_ATTACHMENT_TEMPLATES.QUANT_HR;
+    if (/供应|采购/.test(hay)) return SAMPLE_ATTACHMENT_TEMPLATES.QUANT_SUPPLY;
+    return SAMPLE_ATTACHMENT_TEMPLATES.QUANT_ENERGY;
+  }
+  if (/员工|人力|培训|薪酬|职业健康/.test(hay)) return SAMPLE_ATTACHMENT_TEMPLATES.QUAL_HR;
+  if (/供应|采购|商业道德/.test(hay)) return SAMPLE_ATTACHMENT_TEMPLATES.QUAL_SUPPLY;
+  if (/环境|气候|排放|安全|能源|废弃物|ehs/.test(hay)) return SAMPLE_ATTACHMENT_TEMPLATES.QUAL_CERT;
+  return SAMPLE_ATTACHMENT_TEMPLATES.QUAL_POLICY;
+}
+
+export function ensureDeptShareLink(state, sheetKey, opts = {}) {
+  const sg = ensureSheetGenInitialized(state);
+  const ds = (sg.deptSheets || []).find(s => s.sheetKey === sheetKey);
+  if (!ds) return null;
+  const now = new Date();
+  const defExpire = new Date(now.getTime() + 15 * 86400000).toISOString().slice(0, 10);
+  const baseOrigin = (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null')
+    ? window.location.origin
+    : 'https://esg.carboncloud.cn';
+  if (!ds.shareLink) {
+    const token = (ds.deptId || 'dept').replace(/[^A-Za-z0-9]/g, '').toLowerCase() + '-' + Math.random().toString(36).slice(2, 8);
+    ds.shareLink = {
+      token,
+      url: baseOrigin + '/#/collect/' + token,
+      active: true,
+      requireCode: opts.requireCode ?? true,
+      accessCode: opts.accessCode || String(Math.floor(1000 + Math.random() * 9000)),
+      expiresAt: opts.expiresAt || state.batch?.deadline || defExpire,
+      showHistoryRef: opts.showHistoryRef ?? true,
+      createdAt: now.toISOString().slice(0, 16).replace('T', ' '),
+      lastSubmitAt: '',
+      lastSubmitter: ''
+    };
+  } else {
+    if (opts.active !== undefined) ds.shareLink.active = !!opts.active;
+    if (opts.requireCode !== undefined) ds.shareLink.requireCode = !!opts.requireCode;
+    if (opts.accessCode !== undefined) ds.shareLink.accessCode = opts.accessCode;
+    if (opts.expiresAt !== undefined) ds.shareLink.expiresAt = opts.expiresAt;
+    if (opts.showHistoryRef !== undefined) ds.shareLink.showHistoryRef = !!opts.showHistoryRef;
+    if (opts.regenerate) {
+      const token = (ds.deptId || 'dept').replace(/[^A-Za-z0-9]/g, '').toLowerCase() + '-' + Math.random().toString(36).slice(2, 8);
+      ds.shareLink.token = token;
+      ds.shareLink.url = baseOrigin + '/#/collect/' + token;
+      ds.shareLink.accessCode = String(Math.floor(1000 + Math.random() * 9000));
+      ds.shareLink.active = true;
+    }
+  }
+  return ds.shareLink;
+}
+
+export function moveSheetRowDepartment(state, rowId, targetSheetKey, keepAttachments = true) {
+  const sg = ensureSheetGenInitialized(state);
+  const row = (sg.rows || []).find(r => r.id === rowId);
+  const targetDs = (sg.deptSheets || []).find(s => s.sheetKey === targetSheetKey);
+  if (!row || !targetDs) return false;
+  if (row.sheetKey === targetDs.sheetKey) return true;
+  row.sheetKey = targetDs.sheetKey;
+  row.deptId = targetDs.deptId;
+  row.deptName = targetDs.rawDeptName || targetDs.deptName;
+  if (!keepAttachments) {
+    row.collectedAttachments = [];
+    row.parseStatus = 'UNUPLOADED';
+    row.parsedResult = null;
+    row.externalNote = '';
+    row.externalManualValue = '';
+    row.externalNaConfirmed = false;
+    row.externalNaReason = '';
+    row.returnRejectReason = '';
+  }
+  recomputeDeptSheetCounts(state);
+  return true;
+}
+
+function parseHistoryNumber(val) {
+  if (val === null || val === undefined) return null;
+  const cleaned = String(val).replace(/[,，%\s]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) && cleaned !== '' ? n : null;
+}
+
+export function parseSheetRowAttachments(state, rowId, forceMode = null) {
+  const sg = ensureSheetGenInitialized(state);
+  const row = (sg.rows || []).find(r => r.id === rowId);
+  if (!row) return null;
+
+  const atts = row.collectedAttachments || [];
+  if (atts.length === 0 && !row.externalNote && !row.externalManualValue && !row.externalNaConfirmed) {
+    row.parseStatus = 'UNUPLOADED';
+    row.parsedResult = null;
+    recomputeDeptSheetCounts(state);
+    return null;
+  }
+
+  const aiAvailable = forceMode === 'MANUAL'
+    ? false
+    : (state.ui?.aiEnabled !== false && state.ui?.viewState !== 'error_ai');
+  const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+
+  if (row.externalNaConfirmed) {
+    row.parseStatus = 'PARSED';
+    row.returnRejectReason = '';
+    row.parsedResult = {
+      mode: aiAvailable ? 'AI' : 'MANUAL',
+      parsedAt: nowStr,
+      naConfirmed: true,
+      naReason: row.externalNaReason || '业务部门已确认本报告期不涉及该指标。',
+      summaryText: '【不适用说明】' + (row.externalNaReason || '本报告期不涉及相关业务活动。'),
+      confidence: '高',
+      warnings: [],
+      missingPoints: [],
+      breakdown: [],
+      citations: atts.map((a, idx) => ({
+        attId: a.id,
+        fileName: a.fileName,
+        pageRef: a.pageRef || ('第 ' + (idx + 1) + ' 页'),
+        excerpt: '部门提交的不适用佐证说明文件。'
+      }))
+    };
+    recomputeDeptSheetCounts(state);
+    return row.parsedResult;
+  }
+
+  if (!aiAvailable) {
+    row.parseStatus = 'WAIT_MANUAL';
+    row.returnRejectReason = '';
+    row.parsedResult = {
+      mode: 'MANUAL',
+      parsedAt: nowStr,
+      quantValue: row.externalManualValue || '',
+      quantUnit: row.stdUnit || '',
+      qualText: row.externalNote || '',
+      confidence: '人工录入',
+      warnings: ['当前未开启 AI 或解析服务不可用，请对照左侧原件手工录入结果并确认采纳。'],
+      missingPoints: [],
+      breakdown: atts.map(a => ({
+        attId: a.id,
+        fileName: a.fileName,
+        rawValue: '待人工核对',
+        rawUnit: '',
+        stdValue: null,
+        stdUnit: row.stdUnit || '',
+        conversionNote: '人工核对原件后录入',
+        periodText: (state.batch?.reportYear || '2026') + '年度',
+        pageRef: a.pageRef || '第 1 页',
+        excerpt: '已接收原始附件，可在左侧查看原件并手动录入。'
+      })),
+      citations: atts.map(a => ({
+        attId: a.id,
+        fileName: a.fileName,
+        pageRef: a.pageRef || '第 1 页',
+        excerpt: '已接收原始附件，可在左侧查看原件并手动核对关键信息。'
+      }))
+    };
+    recomputeDeptSheetCounts(state);
+    return row.parsedResult;
+  }
+
+  if (row.sheetType === 'QUANT') {
+    const baseHist = parseHistoryNumber(row.history2025) ?? parseHistoryNumber(row.history2024);
+    const manualNum = parseHistoryNumber(row.externalManualValue);
+    let seed = 0;
+    for (let i = 0; i < (row.dpCode || '').length; i++) seed += row.dpCode.charCodeAt(i);
+    const factor = 0.94 + ((seed % 19) / 100);
+    const stdUnit = row.stdUnit || '项';
+    const isPercent = stdUnit === '%';
+    let targetTotal = manualNum !== null
+      ? manualNum
+      : baseHist !== null
+        ? Number((baseHist * factor).toFixed(isPercent ? 1 : (baseHist >= 100 ? 0 : 2)))
+        : (isPercent ? Number((78 + (seed % 18)).toFixed(1)) : Number((120 + (seed % 85) * 10).toFixed(0)));
+    if (isPercent && targetTotal > 100) targetTotal = 98.6;
+
+    const breakdown = [];
+    const nAtts = Math.max(1, atts.length);
+    let remain = targetTotal;
+    const altUnit = (row.allowedUnits || []).find(u => u && u !== stdUnit) || stdUnit;
+    for (let i = 0; i < nAtts; i++) {
+      const att = atts[i];
+      const partVal = i === nAtts - 1
+        ? Number(remain.toFixed(2))
+        : Number((targetTotal * (i === 0 ? 0.58 : 0.42 / Math.max(1, nAtts - 1))).toFixed(2));
+      remain = Number((remain - partVal).toFixed(2));
+      let rawNum = partVal;
+      let rawUnit = stdUnit;
+      let conversionNote = '与标准单位一致，直接采用';
+      if (i === 0 && altUnit !== stdUnit) {
+        if (stdUnit === 'tCO2e' && altUnit === 'kgCO2e') {
+          rawNum = Math.round(partVal * 1000);
+          rawUnit = 'kgCO2e';
+          conversionNote = '已按 1 tCO2e = 1,000 kgCO2e 自动折算';
+        } else if (stdUnit === '吨' && altUnit === '千克') {
+          rawNum = Math.round(partVal * 1000);
+          rawUnit = '千克';
+          conversionNote = '已按 1 吨 = 1,000 千克自动折算';
+        } else if (stdUnit === 'MWh' && altUnit === 'kWh') {
+          rawNum = Math.round(partVal * 1000);
+          rawUnit = 'kWh';
+          conversionNote = '已按 1 MWh = 1,000 kWh 自动折算';
+        } else if (stdUnit === '万kWh' && altUnit === 'MWh') {
+          rawNum = Number((partVal * 10).toFixed(1));
+          rawUnit = 'MWh';
+          conversionNote = '已按 1 万kWh = 10 MWh 自动折算';
+        }
+      }
+      breakdown.push({
+        attId: att?.id || ('ATT-' + i),
+        fileName: att?.fileName || '部门说明补充',
+        rawValue: rawNum,
+        rawUnit,
+        stdValue: partVal,
+        stdUnit,
+        conversionNote,
+        periodText: (state.batch?.reportYear || '2026') + '年1月–12月',
+        pageRef: att?.pageRef || ('第 ' + (i + 2) + ' 页 · 汇总表'),
+        excerpt: '原件表格记录：' + row.name + ' 统计值 ' + rawNum.toLocaleString() + ' ' + rawUnit + '（统计期间：' + (state.batch?.reportYear || '2026') + '年度）。'
+      });
+    }
+
+    const warnings = [];
+    if (baseHist !== null && baseHist > 0) {
+      const yoy = ((targetTotal - baseHist) / baseHist) * 100;
+      if (Math.abs(yoy) >= 10) {
+        warnings.push('较 2025 参考值（' + baseHist + ' ' + stdUnit + '）变动 ' + (yoy > 0 ? '+' : '') + yoy.toFixed(1) + '%，建议复核原件统计口径。');
+      }
+    }
+    if (atts.length === 1 && (row.orgScope || []).length > 1) {
+      warnings.push('当前仅上传 1 份汇总文件，请确认已完整覆盖 ' + row.orgScope.map(o => o.name.replace(/生产基地|组装车间/, '')).join('、') + ' 全部合并主体。');
+    }
+
+    const calcFormula = breakdown.length > 1
+      ? breakdown.map(b => b.stdValue).join(' + ') + ' = ' + targetTotal + ' ' + stdUnit
+      : '单文件提取并核验：' + targetTotal + ' ' + stdUnit;
+
+    row.parseStatus = 'PARSED';
+    row.returnRejectReason = '';
+    row.parsedResult = {
+      mode: 'AI',
+      parsedAt: nowStr,
+      quantValue: String(targetTotal),
+      quantUnit: stdUnit,
+      calcFormula,
+      yoyText: baseHist !== null && baseHist > 0
+        ? (((targetTotal - baseHist) / baseHist) * 100 >= 0 ? '+' : '') + (((targetTotal - baseHist) / baseHist) * 100).toFixed(1) + '%'
+        : '—',
+      confidence: warnings.length > 0 ? '需复核' : '高',
+      warnings,
+      missingPoints: [],
+      breakdown,
+      citations: breakdown.map(b => ({
+        attId: b.attId,
+        fileName: b.fileName,
+        pageRef: b.pageRef,
+        excerpt: b.excerpt
+      }))
+    };
+  } else {
+    const company = state.batch?.companyName || '公司';
+    const year = state.batch?.reportYear || '2026';
+    const fileNames = atts.map(a => '《' + a.fileName.replace(/\.[^.]+$/, '') + '》');
+    const firstFile = fileNames[0] || '部门提交材料';
+    const secondFile = fileNames[1] || '';
+    const extraNote = row.externalNote ? ('此外，部门补充说明：' + row.externalNote.trim() + '。') : '';
+
+    const qualText =
+      '报告期内（' + year + '年度），' + company + '围绕「' + row.name + '」建立了完善的治理与执行机制。' +
+      '根据' + firstFile + '（见附件1-' + (atts[0]?.pageRef || '第4页') + '），公司由' + row.deptName + '牵头统筹相关制度落地与日常监督，明确了年度管理目标、责任分工及内部考核要求。' +
+      (secondFile
+        ? '在年度执行层面，结合' + secondFile + '（见附件2-' + (atts[1]?.pageRef || '第2页') + '），报告期内已完成全覆盖专项排查、专题审议与配套培训宣贯，相关举措已形成闭环留痕。'
+        : '在年度执行层面，公司已按季度开展常态化监督检查并保留完整审批与执行记录。') +
+      extraNote;
+
+    const coveredPoints = ['管理制度与归口职责明确', '已提供报告期内正式制度或审批文件'];
+    const missingPoints = [];
+    if (atts.length < 2 && !row.externalNote) {
+      missingPoints.push('当前仅上传 1 份制度类文件，建议补充本年度具体执行记录或量化成效证明（如培训人次、检查覆盖率）。');
+    } else {
+      coveredPoints.push('已覆盖本年度具体执行举措与留痕佐证');
+    }
+
+    row.parseStatus = 'PARSED';
+    row.returnRejectReason = '';
+    row.parsedResult = {
+      mode: 'AI',
+      parsedAt: nowStr,
+      qualText,
+      confidence: missingPoints.length > 0 ? '需复核' : '高',
+      warnings: missingPoints.length > 0 ? ['附件缺少部分年度执行佐证要点，可补充说明或退回部门补传。'] : [],
+      coveredPoints,
+      missingPoints,
+      breakdown: [],
+      citations: atts.map((a, idx) => ({
+        attId: a.id,
+        fileName: a.fileName,
+        pageRef: a.pageRef || ('第 ' + (idx + 3) + ' 页'),
+        excerpt: idx === 0
+          ? '原文摘录：明确由' + row.deptName + '负责「' + row.name + '」相关制度制定、年度目标拆解及定期向管理层汇报。'
+          : '原文摘录：' + year + '年度按计划开展专项落实与复盘，形成会议纪要及过程留痕台账。'
+      }))
+    };
+  }
+
+  recomputeDeptSheetCounts(state);
+  return row.parsedResult;
+}
+
+export function syncAdoptedSheetRowsToDownstream(state, targetSheetKeys = null) {
+  const sg = ensureSheetGenInitialized(state);
+  const keySet = targetSheetKeys ? new Set(targetSheetKeys) : null;
+  const adoptedRows = (sg.rows || []).filter(r =>
+    r.parseStatus === 'ADOPTED' && (!keySet || keySet.has(r.sheetKey))
+  );
+  if (adoptedRows.length === 0) {
+    return { syncedRows: 0, archivedFiles: 0 };
+  }
+
+  const involvedKeys = [...new Set(adoptedRows.map(r => r.sheetKey))];
+  syncSheetGenToPathTwo(state, involvedKeys);
+
+  let syncedRows = 0;
+  let archivedFiles = 0;
+  const year = state.batch?.reportYear || '2026';
+
+  for (const row of adoptedRows) {
+    const res = row.parsedResult || {};
+    const targetEntries = (state.entries || []).filter(e =>
+      e.entryMode !== 'DELEGATED_AGG' &&
+      e.dpCode === row.dpCode &&
+      e.deptId === row.deptId
+    );
+    for (const ent of targetEntries) {
+      if (res.naConfirmed) {
+        ent.naConfirmed = true;
+        ent.naReason = res.naReason || '';
+        ent.auditStatus = 'SUBMITTED';
+      } else if (row.sheetType === 'QUANT') {
+        const val = res.quantValue ?? '';
+        const num = Number(String(val).replace(/[,，\s]/g, ''));
+        ent.rawValue = String(val);
+        ent.rawUnit = res.quantUnit || row.stdUnit || ent.stdUnit || '';
+        ent.stdValue = Number.isFinite(num) && String(val).trim() !== '' ? num : null;
+        ent.stdUnit = row.stdUnit || ent.stdUnit || '';
+        ent.auditStatus = 'SUBMITTED';
+      } else {
+        ent.rawValue = res.qualText || '';
+        ent.qualResponse = res.qualText || '';
+        ent.auditStatus = 'SUBMITTED';
+      }
+      ent.dataSource = 'SHEET_LINK_AI';
+      ent.evidenceStatus = (row.collectedAttachments || []).length > 0 ? 'COMPLETE' : ent.evidenceStatus;
+    }
+
+    state.evidences = state.evidences || [];
+    for (const att of (row.collectedAttachments || [])) {
+      const evId = 'EV-SGL-' + att.id;
+      if (!state.evidences.some(ev => ev.id === evId)) {
+        const linkedIds = targetEntries.map(e => e.id);
+        const orgName = targetEntries[0]?.orgName || '全集团统筹';
+        const stdFileName = orgName + '_' + row.deptName + '_' + row.dpCode + '_收资附件_' + year + '全年_' + String(archivedFiles + 1).padStart(2, '0') + '.' + (att.fileName.split('.').pop() || 'pdf');
+        state.evidences.push({
+          id: evId,
+          origFileName: att.fileName,
+          stdFileName,
+          docCategory: '收资链接回传凭证',
+          orgId: targetEntries[0]?.orgId || 'ORG-ALL',
+          orgName,
+          deptId: row.deptId,
+          deptName: row.deptName,
+          entryIds: linkedIds,
+          periodStart: year + '-01',
+          periodEnd: year + '-12',
+          issuerEntity: state.batch?.companyName || orgName,
+          certValidUntil: '',
+          verifyStatus: 'PASS',
+          inboxState: 'ARCHIVED',
+          ocrStatus: 'SUCCESS',
+          extractedValue: row.sheetType === 'QUANT' ? String(res.quantValue || '') : '已提炼定性披露依据',
+          extractedUnit: row.sheetType === 'QUANT' ? (res.quantUnit || row.stdUnit || '') : '',
+          pageNo: 1,
+          bbox: { top: 42, left: 8, width: 84, height: 14 },
+          confidence: 0.96
+        });
+        archivedFiles++;
+      }
+    }
+
+    row.syncedResultAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    syncedRows++;
+  }
+
+  syncDelegatedParents(state.entries, state);
+  return { syncedRows, archivedFiles };
 }

@@ -1,6 +1,6 @@
 import { FRAMEWORKS, FRAMEWORK_GROUPS, MASTER_DATAPOINTS, AGG_RULE_OPTIONS, COLLECT_CYCLE_OPTIONS, TIME_AGG_OPTIONS, STANDARD_CATALOG, RATING_SYSTEMS, INDUSTRY_CATALOG, BOSS_INDICATOR_ENUMS, UPSTREAM_RESEARCH_PROJECTS, UPSTREAM_MATERIALITY_ANALYSES, dpMatchesFrameworkCode, dpMatchesIndustryCode } from './data.js';
 import { getMasterDp, getEffectiveDp, getEffectiveAggRule, getEffectiveCollectCycle, getEffectiveTimeAggRule, getCycleLabel, getTimeAggLabel, computeEntryPeriodStats, computeGroupLedger, getLeafEntries, computeDispatchPreview, buildTaskVarContext, getDefaultCustomFormula, evaluateCustomFormula } from './engine.js';
-import { MATERIALITY_TOPIC_META, CORE_ESSENTIAL_CODES, ensureSheetGenInitialized, getSheetGenLinkedSystemInfo } from './sheetgen_engine.js';
+import { MATERIALITY_TOPIC_META, CORE_ESSENTIAL_CODES, ensureSheetGenInitialized, getSheetGenLinkedSystemInfo, ensureDeptShareLink } from './sheetgen_engine.js';
 import { esc } from './views.js';
 
 function statusPill(status) {
@@ -54,6 +54,9 @@ export function renderActiveDialog(state) {
     case 'sheet_plan_modal': return renderSheetPlanModal(state, modal.mode);
     case 'sheet_plan_delete': return renderSheetPlanDeleteModal(state);
     case 'sg_drawer': return renderSheetGenConfigDrawer(state, modal.drawer);
+    case 'sg_link_modal': return renderSgLinkModal(state, modal.sheetKey);
+    case 'sg_parse_review': return renderSgParseReviewDrawer(state, modal.rowId);
+    case 'sg_move_dept_confirm': return renderSgMoveDeptConfirmModal(state, modal);
     default: return '';
   }
 }
@@ -2037,6 +2040,256 @@ function renderSheetGenConfigDrawer(state, drawerType) {
       '</div>' +
       '<div class="dialog-body">' + bodyHtml + '</div>' +
       '<div class="dialog-foot"><button class="btn btn-primary" data-action="close-modal">完成</button></div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderSgLinkModal(state, sheetKey) {
+  const sg = ensureSheetGenInitialized(state);
+  const isBatch = sheetKey === '__ALL__';
+  if (isBatch) {
+    const sheets = sg.deptSheets || [];
+    return '<div class="overlay center" data-action="close-modal-backdrop">' +
+      '<div class="modal wide" style="width:820px;" data-testid="modal-sg-link-batch">' +
+        '<div class="dialog-head">' +
+          '<div class="dialog-title">各部门专属收资链接管理</div>' +
+          '<button class="btn-link" data-action="close-modal">✕</button>' +
+        '</div>' +
+        '<div class="dialog-body stack" style="gap:12px;">' +
+          '<div class="inline-gap" style="justify-content:space-between;">' +
+            '<span class="col-label">每个部门拥有独立上传链接，打开仅见本部门定量/定性指标，回收后自动解析生成结果。</span>' +
+            '<button class="btn btn-sm btn-primary" data-action="sg-generate-all-links" data-testid="btn-sg-gen-all-links">一键生成全部部门链接</button>' +
+          '</div>' +
+          '<div class="table-wrap"><table class="cloud-table"><thead><tr>' +
+            '<th style="width:140px;">责任部门</th><th style="width:110px;">指标数 / 回传</th><th>专属上传链接与提取码</th><th style="width:84px;">状态</th><th style="width:168px;">操作</th>' +
+          '</tr></thead><tbody>' +
+          sheets.map(ds => {
+            const link = ds.shareLink;
+            const total = ds.quantCount + ds.qualCount;
+            return '<tr>' +
+              '<td><strong>' + esc(ds.deptName) + '</strong><div class="col-label">' + esc(ds.owner) + '</div></td>' +
+              '<td><span>共 ' + total + ' 项</span><div class="col-label">已回传 ' + (ds.uploadedCount || 0) + ' 项</div></td>' +
+              '<td>' + (link
+                ? '<div class="stack" style="gap:3px;"><span class="code-mono" style="word-break:break-all;">' + esc(link.url) + '</span>' +
+                  '<span class="col-label">' + (link.requireCode ? ('提取码：' + esc(link.accessCode) + ' · ') : '免提取码 · ') + '有效期至 ' + esc(link.expiresAt) + '</span></div>'
+                : '<span class="col-label">尚未生成链接</span>') + '</td>' +
+              '<td>' + (link
+                ? (link.active ? '<span class="pill-status pill-success">启用中</span>' : '<span class="pill-status pill-neutral">已停用</span>')
+                : '<span class="pill-status pill-neutral">未生成</span>') + '</td>' +
+              '<td><div class="inline-gap" style="gap:8px;flex-wrap:wrap;">' +
+                (link
+                  ? '<button class="btn-link" data-action="sg-copy-link" data-sheet-key="' + esc(ds.sheetKey) + '">复制</button>' +
+                    '<button class="btn-link" data-action="open-sg-portal" data-sheet-key="' + esc(ds.sheetKey) + '">体验上传</button>' +
+                    '<button class="btn-link" data-action="open-sg-link-modal" data-sheet-key="' + esc(ds.sheetKey) + '">设置</button>'
+                  : '<button class="btn-link" data-action="sg-generate-dept-link" data-sheet-key="' + esc(ds.sheetKey) + '">生成链接</button>') +
+              '</div></td>' +
+            '</tr>';
+          }).join('') +
+          '</tbody></table></div>' +
+        '</div>' +
+        '<div class="dialog-foot">' +
+          '<button class="btn" data-action="close-modal">关闭</button>' +
+          '<button class="btn btn-primary" data-action="sg-copy-all-links">复制全部发链话术</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  const ds = (sg.deptSheets || []).find(s => s.sheetKey === sheetKey);
+  if (!ds) return '';
+  const link = ensureDeptShareLink(state, ds.sheetKey);
+  const total = ds.quantCount + ds.qualCount;
+  return '<div class="overlay center" data-action="close-modal-backdrop">' +
+    '<div class="modal" style="width:560px;" data-testid="modal-sg-link-single">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">部门收资链接 · ' + esc(ds.deptName) + '</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body stack" style="gap:14px;">' +
+        '<div class="sg-link-box">' +
+          '<div class="inline-gap" style="justify-content:space-between;">' +
+            '<strong>专属外部收资链接</strong>' +
+            '<span class="pill-status ' + (link.active ? 'pill-success' : 'pill-neutral') + '">' + (link.active ? '启用中' : '已停用') + '</span>' +
+          '</div>' +
+          '<div class="sg-link-url-row">' +
+            '<input class="input code-mono" readonly value="' + esc(link.url) + '" />' +
+            '<button class="btn btn-sm btn-primary" data-action="sg-copy-link" data-sheet-key="' + esc(ds.sheetKey) + '" data-testid="btn-sg-copy-link">复制链接</button>' +
+          '</div>' +
+          '<div class="col-label">本部门共 ' + total + ' 项指标（定量 ' + ds.quantCount + ' / 定性 ' + ds.qualCount + '），已回传 ' + (ds.uploadedCount || 0) + ' 项</div>' +
+        '</div>' +
+        '<div class="form-grid">' +
+          '<div class="form-item">' +
+            '<label class="form-label">截止有效期</label>' +
+            '<input class="input" type="date" id="sg-link-expire" value="' + esc(link.expiresAt || '') + '" />' +
+          '</div>' +
+          '<div class="form-item">' +
+            '<label class="form-label">4 位提取码</label>' +
+            '<input class="input code-mono" id="sg-link-code" maxlength="6" value="' + esc(link.accessCode || '') + '" ' + (!link.requireCode ? 'disabled' : '') + ' />' +
+          '</div>' +
+          '<div class="form-item full">' +
+            '<label class="sg-rule-toggle"><input type="checkbox" id="sg-link-req-code" ' + (link.requireCode ? 'checked' : '') + ' /><span>启用提取码校验与填报人姓名登记</span></label>' +
+          '</div>' +
+          '<div class="form-item full">' +
+            '<label class="sg-rule-toggle"><input type="checkbox" id="sg-link-show-hist" ' + (link.showHistoryRef ? 'checked' : '') + ' /><span>向部门展示 2025 历史参考值用于填报对照</span></label>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="dialog-foot" style="justify-content:space-between;">' +
+        '<div class="inline-gap">' +
+          '<button class="btn btn-sm ' + (link.active ? 'btn-danger' : '') + '" data-action="sg-toggle-link-active" data-sheet-key="' + esc(ds.sheetKey) + '">' + (link.active ? '停用链接' : '重新启用') + '</button>' +
+          '<button class="btn btn-sm" data-action="sg-regen-link" data-sheet-key="' + esc(ds.sheetKey) + '">重置链接</button>' +
+        '</div>' +
+        '<div class="inline-gap">' +
+          '<button class="btn btn-sm" data-action="open-sg-portal" data-sheet-key="' + esc(ds.sheetKey) + '" data-testid="btn-modal-open-portal">以部门身份打开体验</button>' +
+          '<button class="btn btn-sm btn-primary" data-action="sg-save-link-config" data-sheet-key="' + esc(ds.sheetKey) + '">保存设置</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderSgParseReviewDrawer(state, rowId) {
+  const sg = ensureSheetGenInitialized(state);
+  const row = (sg.rows || []).find(r => r.id === rowId);
+  if (!row) return '';
+  const atts = row.collectedAttachments || [];
+  const pr = row.parsedResult || {};
+  const aiAvailable = state.ui.aiEnabled && state.ui.viewState !== 'error_ai';
+  const activeAttIdx = Math.min(state.ui.modal?.attIdx || 0, Math.max(0, atts.length - 1));
+  const activeAtt = atts[activeAttIdx] || null;
+  const activeCitation = (pr.citations || []).find(c => c.attId === activeAtt?.id) || (pr.citations || [])[activeAttIdx] || null;
+  const isAdopted = row.parseStatus === 'ADOPTED';
+
+  return '<div class="overlay" data-action="close-modal-backdrop">' +
+    '<div class="drawer sg-parse-drawer" data-testid="drawer-sg-parse-review">' +
+      '<div class="dialog-head">' +
+        '<div class="inline-gap" style="gap:8px;min-width:0;">' +
+          '<div class="dialog-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">附件解析与结果复核 · ' + esc(row.name) + '</div>' +
+          '<span class="cloud-tag">' + esc(row.deptName) + '</span>' +
+          (isAdopted ? '<span class="pill-status pill-success">已采纳</span>' : (row.parseStatus === 'WAIT_MANUAL' ? '<span class="pill-status pill-warn">待人工录入</span>' : '<span class="pill-status pill-ai">待复核</span>')) +
+        '</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body sg-parse-split">' +
+        // 左侧：回收原件预览与高亮定位
+        '<div class="sg-parse-left">' +
+          '<div class="sg-parse-sec-head">' +
+            '<strong>回收附件原件（' + atts.length + ' 份）</strong>' +
+            '<button class="btn-link" style="font-size:12px;" data-action="open-sg-portal" data-sheet-key="' + esc(row.sheetKey) + '" data-row="' + esc(row.id) + '">前往部门页补传</button>' +
+          '</div>' +
+          (atts.length === 0
+            ? '<div class="empty-panel" style="padding:28px 16px;"><div class="empty-title">暂无回收附件</div></div>'
+            : '<div class="sg-att-tabs">' +
+                atts.map((a, i) =>
+                  '<button class="sg-att-tab ' + (i === activeAttIdx ? 'active' : '') + '" data-action="sg-parse-switch-att" data-idx="' + i + '">' +
+                    '<span class="ext-file-tag">' + esc(a.fileType || '文件') + '</span>' +
+                    '<span class="cell-ellipsis" style="max-width:170px;">' + esc(a.fileName) + '</span>' +
+                  '</button>'
+                ).join('') +
+              '</div>' +
+              '<div class="sg-doc-preview">' +
+                '<div class="sg-doc-preview-meta">' +
+                  '<strong>' + esc(activeAtt?.fileName || '') + '</strong>' +
+                  '<span class="col-label">' + esc(activeAtt?.sizeText || '') + ' · 定位：' + esc(activeCitation?.pageRef || activeAtt?.pageRef || '第 1 页') + '</span>' +
+                '</div>' +
+                '<div class="sg-doc-highlight">' +
+                  '<div class="sg-doc-hl-tag">原件关键定位区域</div>' +
+                  '<div style="font-size:13px;line-height:1.65;">' + esc(activeCitation?.excerpt || '已定位到原件对应统计页与盖章留痕区域，可直接核对关键数据与条款依据。') + '</div>' +
+                '</div>' +
+                (row.externalNote
+                  ? '<div class="sg-doc-note"><strong>部门填报补充说明：</strong>' + esc(row.externalNote) + '</div>'
+                  : '') +
+              '</div>') +
+        '</div>' +
+
+        // 右侧：解析结果编辑、计算明细/要点检查、采纳与退回
+        '<div class="sg-parse-right">' +
+          '<div class="sg-parse-sec-head">' +
+            '<strong>' + (row.sheetType === 'QUANT' ? '定量解析结果' : '定性披露描述生成') + '</strong>' +
+            '<div class="inline-gap" style="gap:8px;">' +
+              (pr.confidence ? '<span class="pill-status ' + (pr.confidence === '高' ? 'pill-success' : pr.confidence === '人工录入' ? 'pill-neutral' : 'pill-warn') + '">可信度：' + esc(pr.confidence) + '</span>' : '') +
+              (aiAvailable ? '<button class="btn-link" style="font-size:12px;" data-action="sg-reparse-row" data-row="' + esc(row.id) + '" data-testid="btn-sg-reparse">重新 AI 解析</button>' : '') +
+            '</div>' +
+          '</div>' +
+          ((pr.warnings || []).length > 0
+            ? '<div class="alert-bar warn" style="margin:0;"><span>' + esc(pr.warnings.join(' ')) + '</span></div>'
+            : '') +
+          (pr.naConfirmed
+            ? '<div class="form-item">' +
+                '<label class="form-label required">不适用说明</label>' +
+                '<textarea class="textarea" id="sg-pr-na-reason" rows="3">' + esc(pr.naReason || '') + '</textarea>' +
+              '</div>'
+            : row.sheetType === 'QUANT'
+              ? '<div class="form-grid">' +
+                  '<div class="form-item">' +
+                    '<label class="form-label required">标准汇总数值</label>' +
+                    '<input class="input" id="sg-pr-quant-val" value="' + esc(pr.quantValue || '') + '" placeholder="请输入复核后的标准数值" data-testid="input-pr-quant-val" />' +
+                  '</div>' +
+                  '<div class="form-item">' +
+                    '<label class="form-label">标准单位</label>' +
+                    '<input class="input" id="sg-pr-quant-unit" value="' + esc(pr.quantUnit || row.stdUnit || '') + '" />' +
+                  '</div>' +
+                '</div>' +
+                (pr.calcFormula
+                  ? '<div class="sg-calc-banner"><strong>计算与换算轨迹：</strong><span>' + esc(pr.calcFormula) + '</span>' + (pr.yoyText && pr.yoyText !== '—' ? '<span class="cloud-tag" style="margin-left:auto;">同比 ' + esc(pr.yoyText) + '</span>' : '') + '</div>'
+                  : '') +
+                ((pr.breakdown || []).length > 0
+                  ? '<div class="stack" style="gap:6px;">' +
+                      '<div class="form-label">分附件提取与单位换算明细</div>' +
+                      '<div class="table-wrap"><table class="cloud-table"><thead><tr><th>附件名称</th><th style="width:110px;">原件提取值</th><th style="width:105px;">折算标准值</th><th style="width:130px;">换算与位置</th></tr></thead><tbody>' +
+                      pr.breakdown.map(b =>
+                        '<tr><td>' + esc(b.fileName) + '</td><td>' + esc(String(b.rawValue)) + ' ' + esc(b.rawUnit || '') + '</td><td><strong>' + (b.stdValue !== null && b.stdValue !== undefined ? esc(String(b.stdValue)) + ' ' + esc(b.stdUnit || '') : '待录入') + '</strong></td><td><div class="col-label">' + esc(b.conversionNote || '') + '</div><div class="col-label">' + esc(b.pageRef || '') + '</div></td></tr>'
+                      ).join('') +
+                      '</tbody></table></div>' +
+                    '</div>'
+                  : '')
+              : '<div class="form-item">' +
+                  '<label class="form-label required">ESG 报告定性披露描述（支持直接润色编辑）</label>' +
+                  '<textarea class="textarea" id="sg-pr-qual-text" rows="8" placeholder="可对照左侧原件手工录入或编辑 AI 生成的定性描述" data-testid="input-pr-qual-text">' + esc(pr.qualText || '') + '</textarea>' +
+                '</div>' +
+                (((pr.coveredPoints || []).length > 0 || (pr.missingPoints || []).length > 0)
+                  ? '<div class="sg-points-box">' +
+                      ((pr.coveredPoints || []).map(pt => '<div class="sg-pt-ok">✓ 已覆盖要点：' + esc(pt) + '</div>').join('')) +
+                      ((pr.missingPoints || []).map(pt => '<div class="sg-pt-miss">! 缺失要点提示：' + esc(pt) + '</div>').join('')) +
+                    '</div>'
+                  : '')) +
+          '<div class="form-item" style="margin-top:4px;">' +
+            '<label class="form-label">退回补传说明（退回时必填）</label>' +
+            '<input class="input" id="sg-pr-reject-reason" value="' + esc(row.returnRejectReason || '') + '" placeholder="如需退回部门补传，请填写缺失文件或口径问题" />' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="dialog-foot" style="justify-content:space-between;">' +
+        '<button class="btn btn-danger" data-action="sg-reject-parse" data-row="' + esc(row.id) + '" data-testid="btn-sg-reject-parse">退回部门补传</button>' +
+        '<div class="inline-gap">' +
+          '<button class="btn" data-action="close-modal">取消</button>' +
+          '<button class="btn btn-primary" data-action="sg-adopt-parse" data-row="' + esc(row.id) + '" data-testid="btn-sg-adopt-parse">确认采纳结果</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderSgMoveDeptConfirmModal(state, modal) {
+  const sg = ensureSheetGenInitialized(state);
+  const row = (sg.rows || []).find(r => r.id === modal.rowId);
+  const targetDs = (sg.deptSheets || []).find(s => s.sheetKey === modal.targetSheetKey);
+  if (!row || !targetDs) return '';
+  const attCnt = (row.collectedAttachments || []).length;
+  return '<div class="overlay center" data-action="close-modal-backdrop">' +
+    '<div class="modal" style="width:460px;" data-testid="modal-sg-move-dept">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">调整指标所属部门</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body stack" style="gap:10px;">' +
+        '<div style="font-size:13.5px;line-height:1.65;">指标「<strong>' + esc(row.name) + '</strong>」在原部门（' + esc(row.deptName) + '）已回收 <strong>' + attCnt + '</strong> 份附件。调整至「<strong>' + esc(targetDs.deptName) + '</strong>」时，是否将已回收附件与解析结果一并迁移？</div>' +
+      '</div>' +
+      '<div class="dialog-foot">' +
+        '<button class="btn" data-action="close-modal">取消</button>' +
+        '<button class="btn" data-action="confirm-sg-move-dept" data-row="' + esc(row.id) + '" data-target="' + esc(targetDs.sheetKey) + '" data-keep="0">清空原附件并调整</button>' +
+        '<button class="btn btn-primary" data-action="confirm-sg-move-dept" data-row="' + esc(row.id) + '" data-target="' + esc(targetDs.sheetKey) + '" data-keep="1" data-testid="btn-confirm-move-keep">一并迁移附件</button>' +
+      '</div>' +
     '</div>' +
   '</div>';
 }

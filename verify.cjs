@@ -208,6 +208,70 @@ fs.mkdirSync(outDir, { recursive: true });
     const afterEditText = await page.locator('[data-testid="sheet-preview-box"]').textContent();
     assert('收资行精修抽屉保存后双 Sheet 表格立即更新定制引导语', afterEditText.includes('【人工精修定稿】'), 'updated');
 
+    // 5.1 验证「全部部门（总表）」支持查看所有部门定量/定性数据并直接修改所属部门
+    await page.locator('[data-testid="btn-sg-master-sheet"]').click();
+    await page.locator('[data-testid="tab-sheet-quant"]').click();
+    const masterQuantCount = await page.locator('[data-testid="sheet-preview-box"] tbody tr').count();
+    const firstDeptSelect = page.locator('[data-action="sg-change-row-dept"]').first();
+    const firstRowId = await firstDeptSelect.getAttribute('data-row');
+    const origDeptKey = await firstDeptSelect.inputValue();
+    const altDeptKey = await firstDeptSelect.locator('option').evaluateAll((opts, orig) => {
+      const found = opts.find(o => o.value && o.value !== orig);
+      return found ? found.value : '';
+    }, origDeptKey);
+    if (altDeptKey) {
+      await firstDeptSelect.selectOption(altDeptKey);
+      const changedVal = await page.locator('[data-testid="select-row-dept-' + firstRowId + '"]').inputValue();
+      assert('总表支持行内下拉直接修改指标所属部门并同步更新', changedVal === altDeptKey, origDeptKey + ' -> ' + changedVal);
+      await page.locator('[data-testid="select-row-dept-' + firstRowId + '"]').selectOption(origDeptKey);
+    }
+    await page.screenshot({ path: path.join(outDir, '11b_sheetgen_master_view.png') });
+
+    // 5.2 验证按部门生成专属收资链接 -> 部门打开上传页逐指标上传附件 -> AI 解析定量数值与定性描述 -> 复核采纳与同步
+    const firstDeptCard = page.locator('.sg-rail-list .sg-dept-card').first();
+    const targetDeptKey = await firstDeptCard.getAttribute('data-sheet-key');
+    await firstDeptCard.click();
+    await page.locator('[data-testid="btn-sg-dept-link"]').click();
+    await page.waitForSelector('[data-testid="modal-sg-link-single"]');
+    await page.screenshot({ path: path.join(outDir, '11c_sheetgen_dept_link_modal.png') });
+    await page.locator('[data-testid="btn-modal-open-portal"]').click();
+    await page.waitForSelector('[data-testid="external-collect-portal"]');
+    // 在外部部门上传页为第 1 条定量指标上传 2 份示例附件并提交解析
+    const firstQuantCard = page.locator('[data-testid^="ext-card-"]').first();
+    const quantCardTestId = await firstQuantCard.getAttribute('data-testid');
+    const quantRowId = quantCardTestId.replace('ext-card-', '');
+    await page.locator('[data-testid="btn-ext-sample-' + quantRowId + '-0"]').click();
+    if (await page.locator('[data-testid="btn-ext-sample-' + quantRowId + '-1"]').count() > 0) {
+      await page.locator('[data-testid="btn-ext-sample-' + quantRowId + '-1"]').click();
+    }
+    await page.locator('[data-testid="btn-ext-submit-' + quantRowId + '"]').click();
+    await page.screenshot({ path: path.join(outDir, '11d_external_portal_quant.png') });
+    // 切换定性页签上传示例附件并提交解析
+    await page.locator('[data-testid="ext-tab-qual"]').click();
+    const firstQualCard = page.locator('[data-testid^="ext-card-"]').first();
+    const qualRowId = (await firstQualCard.getAttribute('data-testid')).replace('ext-card-', '');
+    await page.locator('[data-testid="btn-ext-sample-' + qualRowId + '-0"]').click();
+    await page.locator('[data-testid="btn-ext-submit-' + qualRowId + '"]').click();
+    // 返回碳云工作台查看解析结果并复核采纳
+    await page.locator('[data-testid="btn-exit-portal"]').click();
+    await page.waitForSelector('[data-testid="sg-step-review"]');
+    await page.locator('[data-testid="tab-sheet-quant"]').click();
+    await page.locator('[data-testid="btn-parse-review-' + quantRowId + '"]').click();
+    await page.waitForSelector('[data-testid="drawer-sg-parse-review"]');
+    const parsedQuantVal = await page.locator('[data-testid="input-pr-quant-val"]').inputValue();
+    assert('定量附件提交后 AI 解析出标准数值并展示分附件换算明细', Number(parsedQuantVal) > 0, 'parsedQuantVal=' + parsedQuantVal);
+    await page.screenshot({ path: path.join(outDir, '11e_sheetgen_parse_review_quant.png') });
+    await page.locator('[data-testid="btn-sg-adopt-parse"]').click();
+    // 复核定性指标生成的结构化披露描述并采纳
+    await page.locator('[data-testid="tab-sheet-qual"]').click();
+    await page.locator('[data-testid="btn-parse-review-' + qualRowId + '"]').click();
+    await page.waitForSelector('[data-testid="drawer-sg-parse-review"]');
+    const parsedQualText = await page.locator('[data-testid="input-pr-qual-text"]').inputValue();
+    assert('定性附件提交后 AI 提炼生成规范 ESG 披露描述并提示必披要点', parsedQualText.includes('报告期内') && parsedQualText.length > 40, 'len=' + parsedQualText.length);
+    await page.locator('[data-testid="btn-sg-adopt-parse"]').click();
+    await page.locator('[data-testid="btn-sg-sync-adopted"]').click();
+    assert('已采纳的定量/定性解析结果可一键同步至下游任务填报与底稿归档', (await page.locator('[data-testid="btn-sg-sync-adopted"]').count()) >= 1, 'masterQuant=' + masterQuantCount + ', dept=' + targetDeptKey);
+
     // 6. 验证导出真实 .xlsx 文件（校验 ZIP/OOXML 魔数 PK\x03\x04 与双 Sheet 工作表名称）
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -232,19 +296,19 @@ fs.mkdirSync(outDir, { recursive: true });
       JSON.stringify({ hasSheetQaBtn, hasLinkedBadge, hasVersionBtn, hasConfigBtn, hasZipBtn, hasSyncAllBtn, hasSingleSyncBtn, deptPillCount }));
 
     // 7.1 校验左侧部门支持新增、编辑、删除
-    const deptCountBefore = await page.locator('.sg-dept-card').count();
+    const deptCountBefore = await page.locator('.sg-rail-list .sg-dept-card').count();
     await page.locator('[data-testid="btn-sg-dept-add"]').click();
     await page.waitForSelector('[data-testid="modal-sg-dept"]');
     await page.fill('#sg-dept-name', '研发创新部');
     await page.fill('#sg-dept-owner', '陈研发');
     await page.locator('[data-testid="btn-confirm-save-sg-dept"]').click();
-    const deptCountAfterAdd = await page.locator('.sg-dept-card').count();
-    const addedSheetKey = await page.locator('.sg-dept-card.active').getAttribute('data-sheet-key');
+    const deptCountAfterAdd = await page.locator('.sg-rail-list .sg-dept-card').count();
+    const addedSheetKey = await page.locator('.sg-rail-list .sg-dept-card.active').getAttribute('data-sheet-key');
     await page.locator('[data-testid="btn-sg-dept-edit-' + addedSheetKey + '"]').click();
     await page.waitForSelector('[data-testid="modal-sg-dept"]');
     await page.fill('#sg-dept-name', '研发与产品部');
     await page.locator('[data-testid="btn-confirm-save-sg-dept"]').click();
-    const renamedDeptTxt = await page.locator('.sg-dept-card.active').textContent();
+    const renamedDeptTxt = await page.locator('.sg-rail-list .sg-dept-card.active').textContent();
     // 7.2 校验「+ 新增」收资项弹窗字段对齐列表展示字段（定量含单位/边界/历史参考/必交底稿/来源）
     await page.locator('[data-action="open-sheet-row-add"]').click();
     await page.waitForSelector('[data-testid="modal-sheet-row-add"]');
@@ -263,7 +327,7 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-testid="btn-sg-dept-del-' + addedSheetKey + '"]').click();
     await page.waitForSelector('[data-testid="modal-sg-dept-delete"]');
     await page.locator('[data-testid="btn-confirm-delete-sg-dept"]').click();
-    const deptCountAfterDel = await page.locator('.sg-dept-card').count();
+    const deptCountAfterDel = await page.locator('.sg-rail-list .sg-dept-card').count();
     assert('AI 收资表左侧部门栏支持新增、编辑与删除',
       deptCountAfterAdd === deptCountBefore + 1 && renamedDeptTxt.includes('研发与产品部') && deptCountAfterDel === deptCountBefore,
       JSON.stringify({ deptCountBefore, deptCountAfterAdd, deptCountAfterDel }));

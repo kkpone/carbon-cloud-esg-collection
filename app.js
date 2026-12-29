@@ -22,7 +22,12 @@ import {
   runSheetGenerationEngine,
   recomputeDeptSheetCounts,
   syncSheetGenToPathTwo,
-  answerSheetQa
+  answerSheetQa,
+  getSuggestedAttachmentsForRow,
+  ensureDeptShareLink,
+  moveSheetRowDepartment,
+  parseSheetRowAttachments,
+  syncAdoptedSheetRowsToDownstream
 } from './sheetgen_engine.js';
 import {
   buildDeptWorkbookBytes,
@@ -36,6 +41,7 @@ import {
   getFilteredCatalogDps,
   getFilteredDispatchRows,
   renderSheetGenView,
+  renderExternalCollectPortal,
   renderIndicatorsView,
   renderDispatchView,
   renderTasksView,
@@ -173,10 +179,13 @@ function initState(scale, blank = false) {
       openCatColFilter: null,
       sheetGenStep: blank ? 'config' : 'review',
       sheetGenDeptId: null,
-      sheetGenSheetKey: null,
+      sheetGenSheetKey: '__ALL__',
       sheetGenPreviewTab: 'QUANT',
       sheetGenRowFilter: 'ALL',
+      sheetGenMasterDeptFilter: 'ALL',
       sheetGenKeyword: '',
+      sheetGenSelectedRows: [],
+      externalPortal: null,
       expandedSheetDiffs: [],
       sheetQaMessages: [
         { role: 'bot', text: '您好！我是填报端 ESG 口径问答助手，已加载当前企业合并组织边界与多准则指标口径，请点击上方高频问题或直接输入疑问。' }
@@ -222,8 +231,8 @@ function initState(scale, blank = false) {
   ensureSheetGenInitialized(st);
   if (!blank) {
     runSheetGenerationEngine(st);
-    st.ui.sheetGenSheetKey = st.sheetGen.deptSheets[0]?.sheetKey || null;
-    st.ui.sheetGenDeptId = st.sheetGen.deptSheets[0]?.deptId || null;
+    st.ui.sheetGenSheetKey = '__ALL__';
+    st.ui.sheetGenDeptId = null;
   }
   initIndicatorSystems(st, blank);
   return st;
@@ -395,8 +404,10 @@ function applySheetPlanToState(st, plan) {
   }
   st.sheetGen = plan.sheetGen ? cloneJson(plan.sheetGen) : null;
   ensureSheetGenInitialized(st);
-  st.ui.sheetGenSheetKey = st.sheetGen.deptSheets?.[0]?.sheetKey || null;
+  st.ui.sheetGenSheetKey = (st.sheetGen.status === 'READY' && st.sheetGen.rows?.length > 0) ? '__ALL__' : (st.sheetGen.deptSheets?.[0]?.sheetKey || null);
   st.ui.sheetGenStep = (st.sheetGen.status === 'READY' && st.sheetGen.rows?.length > 0) ? 'review' : 'config';
+  st.ui.sheetGenSelectedRows = [];
+  st.ui.sheetGenMasterDeptFilter = 'ALL';
 }
 
 function showToast(msg, type = 'default') {
@@ -442,6 +453,10 @@ function applySuggestionEffect(sug) {
 
 function render() {
   const root = document.getElementById('app');
+  if (state.ui.externalPortal) {
+    root.innerHTML = renderExternalCollectPortal(state) + renderActiveDialog(state);
+    return;
+  }
   const leafEntries = getLeafEntries(state.entries);
   const alertCount = leafEntries.filter(e => e.auditStatus === 'REJECTED' || e.evidenceStatus === 'ALERT').length;
   const reviewPendingCount = leafEntries.filter(e => e.auditStatus === 'SUBMITTED' || e.auditStatus === 'L1_APPROVED').length;
@@ -880,9 +895,9 @@ document.addEventListener('click', (ev) => {
       }
       const { res, addedCount, removedCount } = runSheetGenerationEngine(state);
       state.ui.sheetGenStep = 'review';
-      if (!res.deptSheets.some(d => d.sheetKey === state.ui.sheetGenSheetKey)) {
-        state.ui.sheetGenSheetKey = res.deptSheets[0]?.sheetKey || null;
-        state.ui.sheetGenDeptId = res.deptSheets[0]?.deptId || null;
+      if (state.ui.sheetGenSheetKey !== '__ALL__' && !res.deptSheets.some(d => d.sheetKey === state.ui.sheetGenSheetKey)) {
+        state.ui.sheetGenSheetKey = '__ALL__';
+        state.ui.sheetGenDeptId = null;
       }
       const modeText = res.mode === 'AI_FUSED'
         ? `四源 AI 融合完成（${res.nextVer}）：生成 ${res.stats.sheetCount} 份双 Sheet 表、${res.stats.totalRows} 项（AI 定制 ${res.stats.aiFusedCount} 项，+${addedCount}/-${removedCount}）`
@@ -894,6 +909,7 @@ document.addEventListener('click', (ev) => {
     case 'preview-dept-sheet':
       state.ui.sheetGenSheetKey = target.dataset.sheetKey || target.dataset.dept;
       state.ui.sheetGenDeptId = target.dataset.dept || null;
+      state.ui.sheetGenSelectedRows = [];
       render();
       break;
     case 'preview-dept-sheet-goto':
@@ -907,9 +923,381 @@ document.addEventListener('click', (ev) => {
       break;
     case 'sg-reset-row-filter':
       state.ui.sheetGenRowFilter = 'ALL';
+      state.ui.sheetGenMasterDeptFilter = 'ALL';
       state.ui.sheetGenKeyword = '';
       render();
       break;
+    case 'sg-clear-row-sel':
+      state.ui.sheetGenSelectedRows = [];
+      render();
+      break;
+    case 'sg-batch-move-dept': {
+      const sg = ensureSheetGenInitialized(state);
+      const targetSk = document.getElementById('sg-batch-dept-select')?.value;
+      const ids = state.ui.sheetGenSelectedRows || [];
+      if (!targetSk || ids.length === 0) break;
+      const targetDs = (sg.deptSheets || []).find(s => s.sheetKey === targetSk);
+      let moved = 0;
+      for (const rid of ids) {
+        if (moveSheetRowDepartment(state, rid, targetSk, true)) moved++;
+      }
+      state.ui.sheetGenSelectedRows = [];
+      showToast('已将 ' + moved + ' 项指标调整至「' + (targetDs?.deptName || '') + '」', 'success');
+      render();
+      break;
+    }
+    case 'confirm-sg-move-dept': {
+      const sg = ensureSheetGenInitialized(state);
+      const rid = target.dataset.row;
+      const targetSk = target.dataset.target;
+      const keep = target.dataset.keep === '1';
+      const targetDs = (sg.deptSheets || []).find(s => s.sheetKey === targetSk);
+      moveSheetRowDepartment(state, rid, targetSk, keep);
+      state.ui.modal = null;
+      showToast('已调整所属部门至「' + (targetDs?.deptName || '') + '」' + (keep ? '（附件已同步迁移）' : '（原附件已清空）'), 'success');
+      render();
+      break;
+    }
+    case 'open-sg-link-modal': {
+      const sk = target.dataset.sheetKey || '__ALL__';
+      if (sk !== '__ALL__') ensureDeptShareLink(state, sk);
+      state.ui.modal = { type: 'sg_link_modal', sheetKey: sk };
+      render();
+      break;
+    }
+    case 'sg-generate-dept-link': {
+      const sk = target.dataset.sheetKey;
+      const link = ensureDeptShareLink(state, sk);
+      if (link) showToast('已生成部门专属收资链接', 'success');
+      render();
+      break;
+    }
+    case 'sg-generate-all-links': {
+      const sg = ensureSheetGenInitialized(state);
+      for (const ds of (sg.deptSheets || [])) ensureDeptShareLink(state, ds.sheetKey);
+      showToast('已为全部 ' + (sg.deptSheets || []).length + ' 个部门生成专属收资链接', 'success');
+      render();
+      break;
+    }
+    case 'sg-copy-link': {
+      const sg = ensureSheetGenInitialized(state);
+      const ds = (sg.deptSheets || []).find(s => s.sheetKey === target.dataset.sheetKey);
+      if (ds?.shareLink) {
+        const txt = '【ESG收资通知】请填写「' + ds.deptName + '」收资表：' + ds.shareLink.url + (ds.shareLink.requireCode ? ('（提取码：' + ds.shareLink.accessCode + '）') : '');
+        try { navigator.clipboard?.writeText(txt); } catch {}
+        showToast('已复制「' + ds.deptName + '」专属收资链接', 'success');
+      }
+      break;
+    }
+    case 'sg-copy-all-links': {
+      const sg = ensureSheetGenInitialized(state);
+      const lines = (sg.deptSheets || []).map(ds => {
+        const link = ensureDeptShareLink(state, ds.sheetKey);
+        return ds.deptName + '（' + ds.owner + '）：' + link.url + (link.requireCode ? (' 提取码：' + link.accessCode) : '');
+      });
+      try { navigator.clipboard?.writeText(lines.join('\n')); } catch {}
+      showToast('已复制全部 ' + lines.length + ' 个部门发链话术', 'success');
+      render();
+      break;
+    }
+    case 'sg-toggle-link-active': {
+      const sg = ensureSheetGenInitialized(state);
+      const ds = (sg.deptSheets || []).find(s => s.sheetKey === target.dataset.sheetKey);
+      if (ds?.shareLink) {
+        ds.shareLink.active = !ds.shareLink.active;
+        showToast(ds.shareLink.active ? '已重新启用该部门收资链接' : '已停用该部门收资链接', 'info');
+        render();
+      }
+      break;
+    }
+    case 'sg-regen-link': {
+      ensureDeptShareLink(state, target.dataset.sheetKey, { regenerate: true });
+      showToast('已重置部门收资链接与提取码，旧链接自动失效', 'success');
+      render();
+      break;
+    }
+    case 'sg-save-link-config': {
+      const sk = target.dataset.sheetKey;
+      const expiresAt = document.getElementById('sg-link-expire')?.value || '';
+      const requireCode = !!document.getElementById('sg-link-req-code')?.checked;
+      const accessCode = (document.getElementById('sg-link-code')?.value || '').trim() || '2026';
+      const showHistoryRef = !!document.getElementById('sg-link-show-hist')?.checked;
+      ensureDeptShareLink(state, sk, { expiresAt, requireCode, accessCode, showHistoryRef });
+      state.ui.modal = null;
+      showToast('已保存部门收资链接配置', 'success');
+      render();
+      break;
+    }
+    case 'open-sg-portal': {
+      const sg = ensureSheetGenInitialized(state);
+      const sk = target.dataset.sheetKey || sg.deptSheets?.[0]?.sheetKey;
+      const rowId = target.dataset.row || null;
+      if (!sk) break;
+      const ds = (sg.deptSheets || []).find(s => s.sheetKey === sk);
+      if (!ds) break;
+      ensureDeptShareLink(state, sk);
+      const focusRow = rowId ? (sg.rows || []).find(r => r.id === rowId) : null;
+      state.ui.modal = null;
+      state.ui.externalPortal = {
+        sheetKey: sk,
+        tab: focusRow?.sheetType || state.ui.sheetGenPreviewTab || 'QUANT',
+        verified: true,
+        submitterName: ds.owner || '部门经办人',
+        focusRowId: rowId
+      };
+      render();
+      break;
+    }
+    case 'verify-sg-portal': {
+      const sg = ensureSheetGenInitialized(state);
+      const portal = state.ui.externalPortal;
+      if (!portal) break;
+      const ds = (sg.deptSheets || []).find(s => s.sheetKey === portal.sheetKey);
+      const code = (document.getElementById('ext-access-code')?.value || '').trim();
+      const name = (document.getElementById('ext-submitter-name')?.value || '').trim();
+      if (ds?.shareLink?.requireCode && code !== ds.shareLink.accessCode) {
+        showToast('提取码不正确', 'danger');
+        break;
+      }
+      if (!name) {
+        showToast('请填写填报人姓名', 'danger');
+        break;
+      }
+      portal.verified = true;
+      portal.submitterName = name;
+      render();
+      break;
+    }
+    case 'close-sg-portal': {
+      const prevSk = state.ui.externalPortal?.sheetKey;
+      state.ui.externalPortal = null;
+      if (prevSk && state.ui.sheetGenSheetKey !== '__ALL__') {
+        state.ui.sheetGenSheetKey = prevSk;
+      }
+      render();
+      break;
+    }
+    case 'ext-portal-tab': {
+      if (state.ui.externalPortal) {
+        state.ui.externalPortal.tab = target.dataset.val || 'QUANT';
+        render();
+      }
+      break;
+    }
+    case 'ext-add-sample-att': {
+      const sg = ensureSheetGenInitialized(state);
+      const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+      if (!row || row.parseStatus === 'ADOPTED') break;
+      const samples = getSuggestedAttachmentsForRow(row);
+      const tpl = samples[Number(target.dataset.sampleIdx) || 0] || samples[0];
+      if (!tpl) break;
+      row.collectedAttachments = row.collectedAttachments || [];
+      if (row.collectedAttachments.some(a => a.fileName === tpl.fileName)) {
+        showToast('该示例附件已在列表中', 'info');
+        break;
+      }
+      row.collectedAttachments.push({
+        id: 'ATT-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
+        fileName: tpl.fileName,
+        fileType: tpl.fileType,
+        sizeText: tpl.sizeText,
+        pageCount: tpl.pageCount,
+        pageRef: tpl.pageRef,
+        uploadedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        uploader: state.ui.externalPortal?.submitterName || row.deptName
+      });
+      if (row.parseStatus === 'REJECTED') row.parseStatus = 'UNUPLOADED';
+      recomputeDeptSheetCounts(state);
+      showToast('已挂载附件《' + tpl.fileName + '》', 'success');
+      render();
+      break;
+    }
+    case 'ext-remove-att': {
+      const sg = ensureSheetGenInitialized(state);
+      const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+      if (!row || row.parseStatus === 'ADOPTED') break;
+      row.collectedAttachments = (row.collectedAttachments || []).filter(a => a.id !== target.dataset.att);
+      recomputeDeptSheetCounts(state);
+      render();
+      break;
+    }
+    case 'ext-submit-row': {
+      const sg = ensureSheetGenInitialized(state);
+      const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+      if (!row) break;
+      if ((row.collectedAttachments || []).length === 0 && !row.externalNote && !row.externalManualValue && !row.externalNaConfirmed) {
+        showToast('请先上传至少 1 份附件或填写说明后再提交', 'danger');
+        break;
+      }
+      if (row.externalNaConfirmed && !(row.externalNaReason || '').trim()) {
+        showToast('勾选不适用时请填写原因', 'danger');
+        break;
+      }
+      const res = parseSheetRowAttachments(state, row.id);
+      const ds = (sg.deptSheets || []).find(s => s.sheetKey === row.sheetKey);
+      if (ds?.shareLink) {
+        ds.shareLink.lastSubmitAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        ds.shareLink.lastSubmitter = state.ui.externalPortal?.submitterName || ds.owner;
+      }
+      const aiMsg = res?.mode === 'MANUAL'
+        ? '附件已回收，当前为无 AI 模式，已转交统筹人对照原件录入'
+        : row.sheetType === 'QUANT'
+          ? ('附件已回收并完成 AI 解析：提取标准值 ' + (res?.quantValue || '-') + ' ' + (res?.quantUnit || ''))
+          : '附件已回收并完成 AI 解析：已生成结构化定性披露描述';
+      showToast(aiMsg, 'success');
+      render();
+      break;
+    }
+    case 'ext-batch-sample-upload': {
+      const sg = ensureSheetGenInitialized(state);
+      const sk = target.dataset.sheetKey;
+      const rows = (sg.rows || []).filter(r => r.sheetKey === sk && r.parseStatus !== 'ADOPTED');
+      let added = 0;
+      for (const row of rows.slice(0, 4)) {
+        const samples = getSuggestedAttachmentsForRow(row);
+        row.collectedAttachments = row.collectedAttachments || [];
+        for (const tpl of samples) {
+          if (!row.collectedAttachments.some(a => a.fileName === tpl.fileName)) {
+            row.collectedAttachments.push({
+              id: 'ATT-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+              fileName: tpl.fileName,
+              fileType: tpl.fileType,
+              sizeText: tpl.sizeText,
+              pageCount: tpl.pageCount,
+              pageRef: tpl.pageRef,
+              uploadedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+              uploader: state.ui.externalPortal?.submitterName || row.deptName
+            });
+            added++;
+          }
+        }
+      }
+      recomputeDeptSheetCounts(state);
+      showToast('已批量上传 ' + added + ' 份文件并自动归类至对应指标行', 'success');
+      render();
+      break;
+    }
+    case 'ext-submit-all': {
+      const sg = ensureSheetGenInitialized(state);
+      const sk = target.dataset.sheetKey;
+      const rows = (sg.rows || []).filter(r => r.sheetKey === sk && r.parseStatus !== 'ADOPTED' && ((r.collectedAttachments || []).length > 0 || r.externalNote || r.externalManualValue || r.externalNaConfirmed));
+      if (rows.length === 0) {
+        showToast('请先为至少 1 项指标上传附件后再提交', 'danger');
+        break;
+      }
+      for (const r of rows) parseSheetRowAttachments(state, r.id);
+      const ds = (sg.deptSheets || []).find(s => s.sheetKey === sk);
+      if (ds?.shareLink) {
+        ds.shareLink.lastSubmitAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        ds.shareLink.lastSubmitter = state.ui.externalPortal?.submitterName || ds.owner;
+      }
+      const aiOn = state.ui.aiEnabled && state.ui.viewState !== 'error_ai';
+      showToast('已提交 ' + rows.length + ' 项资料，' + (aiOn ? 'AI 解析完成，可返回工作台复核采纳' : '已转入待人工对照录入'), 'success');
+      render();
+      break;
+    }
+    case 'open-sg-parse-review': {
+      state.ui.modal = { type: 'sg_parse_review', rowId: target.dataset.row, attIdx: 0 };
+      render();
+      break;
+    }
+    case 'sg-parse-switch-att': {
+      if (state.ui.modal?.type === 'sg_parse_review') {
+        state.ui.modal.attIdx = Number(target.dataset.idx) || 0;
+        render();
+      }
+      break;
+    }
+    case 'sg-reparse-row': {
+      parseSheetRowAttachments(state, target.dataset.row);
+      showToast('已重新执行 AI 附件解析', 'success');
+      render();
+      break;
+    }
+    case 'sg-adopt-parse': {
+      const sg = ensureSheetGenInitialized(state);
+      const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+      if (!row) break;
+      row.parsedResult = row.parsedResult || {};
+      if (row.parsedResult.naConfirmed) {
+        const reason = (document.getElementById('sg-pr-na-reason')?.value || '').trim();
+        if (!reason) { showToast('请填写不适用说明', 'danger'); break; }
+        row.parsedResult.naReason = reason;
+      } else if (row.sheetType === 'QUANT') {
+        const val = (document.getElementById('sg-pr-quant-val')?.value || '').trim();
+        const unit = (document.getElementById('sg-pr-quant-unit')?.value || '').trim();
+        if (!val || !Number.isFinite(Number(val.replace(/[,，\s]/g, '')))) {
+          showToast('请输入有效的标准数值后再采纳', 'danger');
+          break;
+        }
+        row.parsedResult.quantValue = val;
+        row.parsedResult.quantUnit = unit || row.stdUnit || '';
+      } else {
+        const txt = (document.getElementById('sg-pr-qual-text')?.value || '').trim();
+        if (!txt) { showToast('定性披露描述不能为空', 'danger'); break; }
+        row.parsedResult.qualText = txt;
+      }
+      row.parseStatus = 'ADOPTED';
+      row.returnRejectReason = '';
+      recomputeDeptSheetCounts(state);
+      state.ui.modal = null;
+      showToast('已采纳「' + row.name + '」的解析结果，可随时同步至任务填报与数据管理', 'success');
+      render();
+      break;
+    }
+    case 'sg-reject-parse': {
+      const sg = ensureSheetGenInitialized(state);
+      const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+      if (!row) break;
+      const reason = (document.getElementById('sg-pr-reject-reason')?.value || '').trim();
+      if (!reason) { showToast('请填写退回补传说明', 'danger'); break; }
+      row.parseStatus = 'REJECTED';
+      row.returnRejectReason = reason;
+      recomputeDeptSheetCounts(state);
+      state.ui.modal = null;
+      showToast('已退回部门补传，原收资链接将自动提示补传原因', 'info');
+      render();
+      break;
+    }
+    case 'sg-sync-adopted': {
+      const sk = target.dataset.sheetKey;
+      const keys = sk && sk !== '__ALL__' ? [sk] : null;
+      const { syncedRows, archivedFiles } = syncAdoptedSheetRowsToDownstream(state, keys);
+      if (syncedRows === 0) {
+        showToast('暂无已采纳的解析结果可同步', 'info');
+      } else {
+        showToast('已同步 ' + syncedRows + ' 项采纳结果至任务填报与数据审核，并自动归档 ' + archivedFiles + ' 份原件底稿', 'success');
+      }
+      render();
+      break;
+    }
+    case 'export-master-sheet': {
+      const sg = ensureSheetGenInitialized(state);
+      const fwLabel = state.batch.selectedFrameworks.map(c => FRAMEWORKS.find(f => f.code === c)?.name.split('（')[0] || c).join(' / ');
+      const orgs = state.batch.orgs.filter(o => sg.config.selectedOrgIds.includes(o.id));
+      const shortCo = (state.batch?.companyName || '企业').slice(0, 4);
+      const year = state.batch?.reportYear || '2026';
+      const masterDs = {
+        id: 'DS-MASTER',
+        sheetKey: '__ALL__',
+        deptName: '全公司总表',
+        owner: 'ESG统筹人',
+        fileName: shortCo + '_' + year + 'ESG收资总表_' + (sg.version || 'V1.0') + '.xlsx'
+      };
+      const bytes = buildDeptWorkbookBytes({
+        companyName: state.batch.companyName,
+        reportYear: state.batch.reportYear,
+        version: sg.version,
+        modeLabel: sg.lastMode === 'AI_FUSED' ? '四源 AI 融合定制' : '标准规则生成',
+        frameworksLabel: fwLabel,
+        deptSheet: masterDs,
+        rows: sg.rows || [],
+        orgs
+      });
+      triggerBinaryDownload(bytes, masterDs.fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      showToast('已导出全公司收资总表《' + masterDs.fileName + '》', 'success');
+      break;
+    }
     case 'sg-toggle-diff': {
       const rid = target.dataset.row;
       const list = state.ui.expandedSheetDiffs || [];
@@ -995,7 +1383,9 @@ document.addEventListener('click', (ev) => {
       row.orgName = row.orgScope.length > 0 ? row.orgScope.map(o => o.name).join(' / ') : '全集团统筹';
       row.reviewStatus = 'CONFIRMED';
       recomputeDeptSheetCounts(state);
-      state.ui.sheetGenSheetKey = row.sheetKey;
+      if (state.ui.sheetGenSheetKey !== '__ALL__') {
+        state.ui.sheetGenSheetKey = row.sheetKey;
+      }
       state.ui.modal = null;
       showToast('已保存收资行精修配置', 'success');
       render();
@@ -1007,8 +1397,8 @@ document.addEventListener('click', (ev) => {
       const row = sg.rows.find(r => r.id === rid);
       sg.rows = sg.rows.filter(r => r.id !== rid);
       recomputeDeptSheetCounts(state);
-      if (!sg.deptSheets.some(s => s.sheetKey === state.ui.sheetGenSheetKey)) {
-        state.ui.sheetGenSheetKey = sg.deptSheets[0]?.sheetKey || null;
+      if (state.ui.sheetGenSheetKey !== '__ALL__' && !sg.deptSheets.some(s => s.sheetKey === state.ui.sheetGenSheetKey)) {
+        state.ui.sheetGenSheetKey = '__ALL__';
       }
       showToast('已从当前收资表移除「' + (row?.name || rid) + '」', 'success');
       render();
@@ -3264,6 +3654,96 @@ document.addEventListener('change', (ev) => {
       render();
       break;
     }
+    case 'sg-filter-master-dept': {
+      state.ui.sheetGenMasterDeptFilter = target.value || 'ALL';
+      state.ui.sheetGenSelectedRows = [];
+      render();
+      break;
+    }
+    case 'sg-change-row-dept': {
+      const sg = ensureSheetGenInitialized(state);
+      const rid = target.dataset.row;
+      const targetSk = target.value;
+      const row = (sg.rows || []).find(r => r.id === rid);
+      if (!row || !targetSk || row.sheetKey === targetSk) break;
+      if ((row.collectedAttachments || []).length > 0) {
+        state.ui.modal = { type: 'sg_move_dept_confirm', rowId: rid, targetSheetKey: targetSk };
+        render();
+        break;
+      }
+      const targetDs = (sg.deptSheets || []).find(s => s.sheetKey === targetSk);
+      moveSheetRowDepartment(state, rid, targetSk, true);
+      showToast('已将「' + row.name + '」调整至「' + (targetDs?.deptName || '') + '」', 'success');
+      render();
+      break;
+    }
+    case 'sg-toggle-row-sel': {
+      const rid = target.dataset.row;
+      const cur = state.ui.sheetGenSelectedRows || [];
+      state.ui.sheetGenSelectedRows = target.checked
+        ? [...new Set([...cur, rid])]
+        : cur.filter(x => x !== rid);
+      render();
+      break;
+    }
+    case 'sg-toggle-select-all': {
+      const sg = ensureSheetGenInitialized(state);
+      const previewSheet = state.ui.sheetGenPreviewTab || 'QUANT';
+      const masterDeptFilter = state.ui.sheetGenMasterDeptFilter || 'ALL';
+      const rowFilter = state.ui.sheetGenRowFilter || 'ALL';
+      const kw = (state.ui.sheetGenKeyword || '').trim().toLowerCase();
+      const visibleIds = (sg.rows || [])
+        .filter(r => masterDeptFilter === 'ALL' || r.sheetKey === masterDeptFilter)
+        .filter(r => r.sheetType === previewSheet)
+        .filter(r => {
+          if (rowFilter === 'AI_MODIFIED' && !r.aiModified) return false;
+          if (rowFilter === 'HIGHLIGHT' && !r.isCustomHighlight) return false;
+          if (rowFilter === 'NA' && !r.naPrejudgment) return false;
+          if (rowFilter === 'WAIT_REVIEW' && !(r.parseStatus === 'PARSED' || r.parseStatus === 'WAIT_MANUAL')) return false;
+          if (rowFilter === 'ADOPTED' && r.parseStatus !== 'ADOPTED') return false;
+          if (rowFilter === 'UNUPLOADED' && ((r.collectedAttachments || []).length > 0 || r.parsedResult)) return false;
+          if (kw && !(r.dpCode + ' ' + r.name + ' ' + r.deptName + ' ' + r.guidance + ' ' + r.sourceRefs).toLowerCase().includes(kw)) return false;
+          return true;
+        })
+        .map(r => r.id);
+      state.ui.sheetGenSelectedRows = target.checked ? visibleIds : [];
+      render();
+      break;
+    }
+    case 'ext-file-input': {
+      const sg = ensureSheetGenInitialized(state);
+      const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+      const files = [...(target.files || [])];
+      if (!row || files.length === 0) break;
+      row.collectedAttachments = row.collectedAttachments || [];
+      for (const f of files) {
+        const ext = (f.name.split('.').pop() || '').toUpperCase();
+        const sizeKb = Math.max(12, Math.round((f.size || 128000) / 1024));
+        row.collectedAttachments.push({
+          id: 'ATT-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
+          fileName: f.name,
+          fileType: ext || 'FILE',
+          sizeText: sizeKb >= 1024 ? ((sizeKb / 1024).toFixed(1) + ' MB') : (sizeKb + ' KB'),
+          pageCount: 4,
+          pageRef: '第 1 页 · 正文汇总',
+          uploadedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          uploader: state.ui.externalPortal?.submitterName || row.deptName
+        });
+      }
+      recomputeDeptSheetCounts(state);
+      showToast('已添加 ' + files.length + ' 份本地附件', 'success');
+      render();
+      break;
+    }
+    case 'ext-toggle-na': {
+      const sg = ensureSheetGenInitialized(state);
+      const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+      if (row) {
+        row.externalNaConfirmed = !!target.checked;
+        render();
+      }
+      break;
+    }
     case 'sra-change-sheet': {
       if (state.ui.modal?.type === 'sheet_row_add') {
         state.ui.modal.sheetType = target.value || 'QUANT';
@@ -3467,6 +3947,27 @@ document.addEventListener('input', (ev) => {
     render();
     const el = document.querySelector('[data-action="sg-search-rows"]');
     if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    return;
+  }
+
+  if (action === 'ext-edit-manual-val') {
+    const sg = ensureSheetGenInitialized(state);
+    const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+    if (row) row.externalManualValue = target.value;
+    return;
+  }
+
+  if (action === 'ext-edit-note') {
+    const sg = ensureSheetGenInitialized(state);
+    const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+    if (row) row.externalNote = target.value;
+    return;
+  }
+
+  if (action === 'ext-edit-na-reason') {
+    const sg = ensureSheetGenInitialized(state);
+    const row = (sg.rows || []).find(r => r.id === target.dataset.row);
+    if (row) row.externalNaReason = target.value;
     return;
   }
 
