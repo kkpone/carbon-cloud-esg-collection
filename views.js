@@ -7,6 +7,9 @@ import {
   RATING_SYSTEMS,
   INDUSTRY_CATALOG,
   FRAMEWORKS,
+  UPSTREAM_RESEARCH_PROJECTS,
+  AGG_RULE_OPTIONS,
+  COLLECT_CYCLE_OPTIONS,
   dpMatchesFrameworkCode,
   dpMatchesIndustryCode,
   getDpSasbIndustries
@@ -15,6 +18,11 @@ import {
   getMasterDp,
   getEffectiveDp,
   getEffectiveAggRule,
+  getEffectiveCollectCycle,
+  getEffectiveTimeAggRule,
+  getCycleLabel,
+  getTimeAggLabel,
+  computeEntryPeriodStats,
   computePackageMetrics,
   computeGroupLedger,
   computeMatrixBoard,
@@ -71,10 +79,14 @@ export function packagePill(status) {
 }
 
 export function priorityPill(p) {
-  if (p === 'P0') return '<span class="pill-status pill-danger">P0</span>';
   if (p === 'HIGHLIGHT') return '<span class="pill-status pill-success">亮点</span>';
-  if (p === 'P1') return '<span class="pill-status pill-warn">P1</span>';
-  return '<span class="pill-status pill-neutral">P2</span>';
+  return '';
+}
+
+export function cyclePill(cycle) {
+  if (cycle === 'MONTHLY') return '<span class="pill-status pill-info">月度</span>';
+  if (cycle === 'QUARTERLY') return '<span class="pill-status pill-warn">季度</span>';
+  return '<span class="pill-status pill-neutral">年度</span>';
 }
 
 export function evidencePill(st) {
@@ -87,7 +99,7 @@ export function evidencePill(st) {
 const PILLAR_GROUPS = [
   { key: 'M1', pillar: 'E', title: '环境（E）', color: '#3AB86E' },
   { key: 'M2', pillar: 'S', title: '社会（S）', color: '#F0D56C' },
-  { key: 'M3', pillar: 'G', title: '公司治理（G）', color: '#6E9FDA' }
+  { key: 'M3', pillar: 'G', title: '治理（G）', color: '#6E9FDA' }
 ];
 
 export function renderStateGuard(state, pageKey) {
@@ -207,6 +219,10 @@ export function getFilteredCatalogDps(state) {
   if (pf.pillar && pf.pillar !== 'ALL') list = list.filter(d => d.pillar === pf.pillar);
   if (pf.topic && pf.topic !== 'ALL') list = list.filter(d => (d.level2Id || d.topicId) === pf.topic);
   if (pf.sheet && pf.sheet !== 'ALL') list = list.filter(d => d.sheetType === pf.sheet);
+  if ((pf.metricTypes || []).length > 0) {
+    const mtSet = new Set(pf.metricTypes);
+    list = list.filter(d => mtSet.has(d.indicatorCategory || d.metricType || ''));
+  }
   if (pf.onlyUnadded) list = list.filter(d => !existingCodes.has(d.dpCode));
   if (pf.keyword) {
     const kw = pf.keyword.toLowerCase();
@@ -229,6 +245,7 @@ function renderIndicatorCatalogView(state) {
     selectedIndustries: [],
     matchMode: 'OR',
     sheet: 'ALL',
+    metricTypes: [],
     onlyUnadded: false,
     keyword: ''
   };
@@ -279,7 +296,7 @@ function renderIndicatorCatalogView(state) {
   ];
 
   const allStat = countStat(MASTER_DATAPOINTS);
-  const hasSubFilters = totalPickedFilters > 0 || (pf.sheet && pf.sheet !== 'ALL') || pf.onlyUnadded || !!pf.keyword;
+  const hasSubFilters = totalPickedFilters > 0 || (pf.sheet && pf.sheet !== 'ALL') || (pf.metricTypes || []).length > 0 || pf.onlyUnadded || !!pf.keyword;
 
   const activeFilterChips = [
     ...selStd.map(c => ({ dim: 'standard', key: c, label: stdNameMap[c] || c })),
@@ -290,10 +307,6 @@ function renderIndicatorCatalogView(state) {
   const headerHtml = '<div class="page-header">' +
     '<div class="page-header-left">' +
       '<button class="btn btn-sm" data-action="close-indicator-catalog">← 返回指标体系</button>' +
-      '<span class="page-title" style="font-size:15px;">从指标库选配指标</span>' +
-    '</div>' +
-    '<div class="inline-gap">' +
-      '<button class="btn" data-action="open-custom-metric-drawer">+ 自定义新建指标</button>' +
     '</div>' +
   '</div>';
 
@@ -365,7 +378,8 @@ function renderIndicatorCatalogView(state) {
         '<span>' + grp.title + '</span>' +
         '<span class="code-mono">（' + grpDps.length + '）</span>' +
       '</div></td>' +
-      '<td colspan="6"></td>' +
+      '<td colspan="7"></td>' +
+      '<td class="sticky-col-right" style="background:inherit;"></td>' +
     '</tr>';
 
     if (!l1Open) return html;
@@ -384,7 +398,8 @@ function renderIndicatorCatalogView(state) {
           '<span class="cell-ellipsis" style="max-width:210px;" title="' + esc(l2.name) + '">' + esc(l2.name) + '</span>' +
           '<span class="code-mono">（' + l2.dps.length + '）</span>' +
         '</div></td>' +
-        '<td colspan="6"></td>' +
+        '<td colspan="7"></td>' +
+        '<td class="sticky-col-right" style="background:#fafcfd;"></td>' +
       '</tr>';
 
       if (!l2Open) continue;
@@ -403,7 +418,8 @@ function renderIndicatorCatalogView(state) {
             '<span class="cell-ellipsis" style="max-width:195px;" title="' + esc(l3.name) + '">' + esc(l3.name) + '</span>' +
             '<span class="code-mono">（' + l3.dps.length + '）</span>' +
           '</div></td>' +
-          '<td colspan="6"></td>' +
+          '<td colspan="7"></td>' +
+          '<td class="sticky-col-right" style="background:#fcfefe;"></td>' +
         '</tr>';
 
         if (!l3Open) continue;
@@ -422,7 +438,8 @@ function renderIndicatorCatalogView(state) {
               '<span class="cell-ellipsis" style="max-width:185px;" title="' + esc(l4.name) + '">' + esc(l4.name) + '</span>' +
               '<span class="code-mono">（' + l4.dps.length + '）</span>' +
             '</div></td>' +
-            '<td colspan="6"></td>' +
+            '<td colspan="7"></td>' +
+            '<td class="sticky-col-right" style="background:#ffffff;"></td>' +
           '</tr>';
 
           if (!l4Open) continue;
@@ -436,6 +453,7 @@ function renderIndicatorCatalogView(state) {
             const sasbInds = getDpSasbIndustries(d).map(x => x.name);
             const iLabels = sasbInds.slice(0, 1);
             const iMore = Math.max(0, sasbInds.length - 1);
+            const metricCat = d.indicatorCategory || d.metricType || (d.sheetType === 'QUANT' ? '数据绩效' : '管理方法');
             return '<tr data-level="5" class="' + (added ? 'row-added' : (checked ? 'row-picked' : '')) + '">' +
               '<td class="sticky-col-check" style="text-align:center;"><input type="checkbox" ' + (checked ? 'checked' : '') + ' ' + (added ? 'disabled' : '') + ' data-action="picker-toggle-one" data-dp="' + esc(d.dpCode) + '" /></td>' +
               '<td class="sticky-col-name"><div class="tree-indent-4">' +
@@ -445,10 +463,12 @@ function renderIndicatorCatalogView(state) {
               '</div></td>' +
               '<td><span class="code-mono">' + esc(d.dpCode) + '</span></td>' +
               '<td><span class="nature-pill">' + (d.sheetType === 'QUANT' ? '定量' : '定性') + '</span></td>' +
+              '<td><span class="cloud-tag">' + esc(metricCat) + '</span></td>' +
               '<td>' + (d.sheetType === 'QUANT' && d.stdUnit ? '<span class="code-mono">' + esc(d.stdUnit) + '</span>' : '<span class="col-label">-</span>') + '</td>' +
               '<td><div class="one-line-flex">' + (d.clauses?.[0] ? '<span class="cloud-tag">' + esc(d.clauses[0]) + '</span>' : '-') + ((d.clauses?.length || 0) > 1 ? '<span class="cloud-tag" title="' + esc(d.clauses.slice(1).join(' / ')) + '">+' + (d.clauses.length - 1) + '</span>' : '') + '</div></td>' +
               '<td><div class="one-line-flex">' + (rLabels.length > 0 ? rLabels.map(x => '<span class="cloud-tag">' + esc(x) + '</span>').join('') + (rMore > 0 ? '<span class="cloud-tag" title="' + esc(allR.slice(1).join(' / ')) + '">+' + rMore + '</span>' : '') : '<span class="col-label">—</span>') + '</div></td>' +
               '<td><div class="one-line-flex">' + (iLabels.length > 0 ? iLabels.map(x => '<span class="cloud-tag org">' + esc(x) + '</span>').join('') + (iMore > 0 ? '<span class="cloud-tag org" title="' + esc(sasbInds.slice(1).join(' / ')) + '">+' + iMore + '</span>' : '') : '<span class="col-label">—</span>') + '</div></td>' +
+              '<td class="sticky-col-right"><button class="btn-link" data-action="open-catalog-indicator-detail" data-dp="' + esc(d.dpCode) + '">详情</button></td>' +
             '</tr>';
           }).join('');
         }
@@ -483,6 +503,10 @@ function renderIndicatorCatalogView(state) {
   const catSheetBody = [['ALL', '全部'], ['QUANT', '定量'], ['QUAL', '定性']].map(([v, l]) =>
     '<label class="th-filter-opt"><input type="radio" name="catf-sheet" ' + ((pf.sheet || 'ALL') === v ? 'checked' : '') + ' data-action="catf-set-sheet" data-val="' + v + '" /><span>' + l + '</span></label>'
   ).join('');
+  const catMetricTypeList = ['数据绩效', '管理方法', '目标', '培训', '负面清单'];
+  const catMetricTypeBody = catMetricTypeList.map(cat =>
+    '<label class="th-filter-opt"><input type="checkbox" ' + ((pf.metricTypes || []).includes(cat) ? 'checked' : '') + ' data-action="catf-toggle-mtype" data-val="' + esc(cat) + '" /><span>' + esc(cat) + '</span></label>'
+  ).join('');
   const catStdBody = STANDARD_CATALOG.map(s =>
     '<label class="th-filter-opt"><input type="checkbox" ' + (selStd.includes(s.code) ? 'checked' : '') + ' data-action="catf-toggle-std" data-val="' + esc(s.code) + '" /><span>' + esc(s.shortName || s.name) + '</span></label>'
   ).join('');
@@ -500,10 +524,12 @@ function renderIndicatorCatalogView(state) {
         '<th class="sticky-col-name" style="min-width:290px;max-width:340px;">' + renderCatThFilter('name', '指标名称', pf.pillar && pf.pillar !== 'ALL', catNameBody) + '</th>' +
         '<th style="width:102px;">编码</th>' +
         '<th style="width:92px;">' + renderCatThFilter('sheet', '指标性质', pf.sheet && pf.sheet !== 'ALL', catSheetBody) + '</th>' +
+        '<th style="width:104px;">' + renderCatThFilter('metricTypes', '指标类型', (pf.metricTypes || []).length > 0, catMetricTypeBody) + '</th>' +
         '<th style="width:76px;">单位</th>' +
         '<th style="width:152px;">' + renderCatThFilter('standard', '参考标准', selStd.length > 0, catStdBody) + '</th>' +
         '<th style="width:136px;">' + renderCatThFilter('rating', '对应评级', selRat.length > 0, catRatBody) + '</th>' +
         '<th style="width:146px;">' + renderCatThFilter('industry', '适用行业', selInd.length > 0, catIndBody) + '</th>' +
+        '<th class="sticky-col-right">操作</th>' +
       '</tr></thead><tbody>' + treeRowsHtml + '</tbody></table></div>';
 
   const mainPane = '<section class="catalog-main-pane">' +
@@ -527,6 +553,7 @@ function renderIndicatorCatalogView(state) {
       '<input class="input sm" style="flex:1.2;min-width:180px;" placeholder="搜索指标名称、编码、条款或议题" value="' + esc(pf.keyword) + '" data-action="picker-keyword" />' +
       (pf.pillar && pf.pillar !== 'ALL' ? '<span class="cloud-tag" style="gap:4px;">维度:' + esc(pf.pillar) + '<button class="btn-link" style="font-size:11px;padding:0 2px;" data-action="clear-cat-col-filter" data-col="name">×</button></span>' : '') +
       (pf.sheet && pf.sheet !== 'ALL' ? '<span class="cloud-tag" style="gap:4px;">' + (pf.sheet === 'QUANT' ? '定量' : '定性') + '<button class="btn-link" style="font-size:11px;padding:0 2px;" data-action="clear-cat-col-filter" data-col="sheet">×</button></span>' : '') +
+      ((pf.metricTypes || []).length > 0 ? '<span class="cloud-tag" style="gap:4px;">类型:' + esc(pf.metricTypes.join('/')) + '<button class="btn-link" style="font-size:11px;padding:0 2px;" data-action="clear-cat-col-filter" data-col="metricTypes">×</button></span>' : '') +
       '<label class="catalog-check-toggle"><input type="checkbox" ' + (pf.onlyUnadded ? 'checked' : '') + ' data-action="picker-toggle-unadded" /><span>仅看未添加</span></label>' +
       (hasSubFilters || (pf.pillar && pf.pillar !== 'ALL') ? '<button class="btn-link" data-action="picker-reset-filter">重置</button>' : '') +
       '<button class="btn btn-sm" style="margin-left:auto;" data-action="picker-toggle-expand-all" data-nodes="' + esc(allTreeNodeKeys.join(',')) + '">' + (allCatalogExpanded ? '全部折叠' : '全部展开') + '</button>' +
@@ -577,13 +604,13 @@ export function renderIndicatorsView(state) {
             '<button class="sys-icon-btn" title="新增指标体系" data-action="open-system-modal" data-mode="add" data-testid="btn-add-system"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
             '<button class="sys-icon-btn danger" title="删除当前指标体系" data-action="open-system-delete" data-testid="btn-delete-system"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>' +
           '</div>'
-        : '<span class="page-title">ESG指标体系管理</span>') +
+        : '<span class="page-title">ESG指标管理</span>') +
     '</div>' +
     (guard || !hasSystem || isEmpty ? '' : (
       '<div class="inline-gap">' +
-        (state.ui.aiEnabled ? '<button class="btn btn-ai" data-action="ai-generate-indicators">AI 生成体系</button>' : '') +
+        (state.ui.aiEnabled ? '<button class="btn btn-ai" data-action="ai-generate-indicators">AI 生成</button>' : '') +
+        '<button class="btn btn-primary" data-action="open-indicator-catalog">+ 从指标库添加</button>' +
         '<button class="btn" data-action="open-custom-metric-drawer">+ 自定义新建</button>' +
-        '<button class="btn btn-primary" data-action="open-indicator-catalog">+ 从指标库选配</button>' +
       '</div>'
     )) +
   '</div>';
@@ -604,10 +631,10 @@ export function renderIndicatorsView(state) {
     return headerHtml + '<div class="page-content">' +
       '<div class="empty-panel" data-testid="empty-indicators-init">' +
         '<div class="empty-graphic"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg></div>' +
-        '<div class="empty-title">暂无 ESG 指标体系，请从指标库选配或一键生成</div>' +
-        '<div class="inline-gap">' +
-          '<button class="btn btn-primary" data-action="open-indicator-catalog">+ 从指标库选配</button>' +
-          (state.ui.aiEnabled ? '<button class="btn btn-ai" data-action="ai-generate-indicators">AI 一键生成指标体系</button>' : '') +
+        '<div class="empty-title">暂无 ESG 指标体系，请从指标库添加或 AI 生成</div>' +
+        '<div class="empty-actions-pair">' +
+          (state.ui.aiEnabled ? '<button class="btn btn-peer-ai" data-action="ai-generate-indicators">AI 生成</button>' : '') +
+          '<button class="btn btn-peer-primary" data-action="open-indicator-catalog">+ 从指标库添加</button>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -687,7 +714,7 @@ export function renderIndicatorsView(state) {
         '<span>' + grp.title + '</span>' +
         '<span class="code-mono">（' + grpRows.length + '）</span>' +
       '</div></td>' +
-      '<td colspan="8"></td>' +
+      '<td colspan="6"></td>' +
       '<td class="sticky-col-right" style="background:inherit;"></td>' +
     '</tr>';
 
@@ -702,7 +729,7 @@ export function renderIndicatorsView(state) {
           '<span class="cell-ellipsis" style="max-width:230px;" title="' + esc(l2.name) + '">' + esc(l2.name) + '</span>' +
           '<span class="code-mono">（' + l2.count + '）</span>' +
         '</div></td>' +
-        '<td colspan="8"></td>' +
+        '<td colspan="6"></td>' +
         '<td class="sticky-col-right" style="background:#fafcfd;"></td>' +
       '</tr>';
 
@@ -717,7 +744,7 @@ export function renderIndicatorsView(state) {
             '<span class="cell-ellipsis" style="max-width:215px;" title="' + esc(l3.name) + '">' + esc(l3.name) + '</span>' +
             '<span class="code-mono">（' + l3.count + '）</span>' +
           '</div></td>' +
-          '<td colspan="8"></td>' +
+          '<td colspan="6"></td>' +
           '<td class="sticky-col-right" style="background:#fcfefe;"></td>' +
         '</tr>';
 
@@ -732,7 +759,7 @@ export function renderIndicatorsView(state) {
               '<span class="cell-ellipsis" style="max-width:210px;" title="' + esc(l4.name) + '">' + esc(l4.name) + '</span>' +
               '<span class="code-mono">（' + l4.items.length + '）</span>' +
             '</div></td>' +
-            '<td colspan="8"></td>' +
+            '<td colspan="6"></td>' +
             '<td class="sticky-col-right" style="background:#ffffff;"></td>' +
           '</tr>';
 
@@ -752,9 +779,7 @@ export function renderIndicatorsView(state) {
               '<td>' + (r.dp.sheetType === 'QUANT' && r.dp.stdUnit ? '<span class="code-mono">' + esc(r.dp.stdUnit) + '</span>' : '<span class="col-label">-</span>') + '</td>' +
               '<td><span class="cloud-tag">' + esc(r.dp.indicatorCategory || r.dp.metricType || (r.dp.sheetType === 'QUANT' ? '数据绩效' : '管理方法')) + '</span></td>' +
               '<td><div class="one-line-flex">' + (firstClause !== '-' ? '<span class="cloud-tag">' + esc(firstClause) + '</span>' : '-') + (restClauseCount > 0 ? '<span class="cloud-tag" title="' + esc(r.dp.clauses.slice(1).join('，')) + '">+' + restClauseCount + '</span>' : '') + '</div></td>' +
-              '<td><div class="one-line-flex"><span class="code-mono">' + esc(getEffectiveAggRule(state, r.dpCode)) + '</span>' + (state.aggRuleOverrides?.[r.dpCode] ? '<span class="pill-status pill-info">自定义</span>' : '') + '</div></td>' +
               '<td><button class="switch-btn ' + (discloseOn ? 'on' : '') + '" title="' + (discloseOn ? '披露' : '不披露') + '" data-action="toggle-indicator-disclose" data-dp="' + esc(r.dpCode) + '"></button></td>' +
-              '<td><span class="cell-ellipsis guidance-text" title="' + esc((r.dp.formula ? '公式：' + r.dp.formula + '；' : '') + (r.dp.plainGuidance || '')) + '">' + esc(r.dp.formula || r.dp.plainGuidance || '-') + '</span></td>' +
               '<td class="sticky-col-right"><button class="btn-link" data-action="open-indicator-edit" data-dp="' + esc(r.dpCode) + '">详情</button></td>' +
             '</tr>';
           }).join('');
@@ -835,17 +860,15 @@ export function renderIndicatorsView(state) {
     (rows.length === 0
       ? '<div class="empty-panel"><div class="empty-title">没有符合筛选条件的指标</div><button class="btn" data-action="reset-config-filter">重置筛选</button></div>'
       : '<div class="table-wrap sticky-lr" style="overflow-y:visible;"><table class="cloud-table single-line"><thead><tr>' +
-        '<th class="sticky-col-left">' + renderThFilter('name', '指标名称', (configFilter.pillar && configFilter.pillar !== 'ALL') || (configFilter.topic && configFilter.topic !== 'ALL'), nameFilterBody) + '</th>' +
-        '<th style="min-width:105px;">编码</th>' +
-        '<th style="min-width:92px;">' + renderThFilter('sheet', '指标性质', configFilter.sheet && configFilter.sheet !== 'ALL', natureFilterBody) + '</th>' +
-        '<th style="min-width:84px;">单位</th>' +
-        '<th style="min-width:104px;">' + renderThFilter('metricTypes', '指标类型', (configFilter.metricTypes || []).length > 0, typeFilterBody) + '</th>' +
-        '<th style="min-width:190px;">' + renderThFilter('standards', '参考标准', (configFilter.standards || []).length > 0, stdFilterBody) + '</th>' +
-        '<th style="min-width:112px;">汇总规则</th>' +
-        '<th style="min-width:80px;">' + renderThFilter('disclose', '披露', configFilter.disclose && configFilter.disclose !== 'ALL', discloseFilterBody) + '</th>' +
-        '<th style="min-width:280px;">公式 / 说明</th>' +
-        '<th class="sticky-col-right">操作</th>' +
-      '</tr></thead><tbody>' + groupedBody + '</tbody></table></div>'
+          '<th class="sticky-col-left">' + renderThFilter('name', '指标名称', (configFilter.pillar && configFilter.pillar !== 'ALL') || (configFilter.topic && configFilter.topic !== 'ALL'), nameFilterBody) + '</th>' +
+          '<th style="min-width:105px;">编码</th>' +
+          '<th style="min-width:92px;">' + renderThFilter('sheet', '指标性质', configFilter.sheet && configFilter.sheet !== 'ALL', natureFilterBody) + '</th>' +
+          '<th style="min-width:84px;">单位</th>' +
+          '<th style="min-width:104px;">' + renderThFilter('metricTypes', '指标类型', (configFilter.metricTypes || []).length > 0, typeFilterBody) + '</th>' +
+          '<th style="min-width:190px;">' + renderThFilter('standards', '参考标准', (configFilter.standards || []).length > 0, stdFilterBody) + '</th>' +
+          '<th style="min-width:80px;">' + renderThFilter('disclose', '披露', configFilter.disclose && configFilter.disclose !== 'ALL', discloseFilterBody) + '</th>' +
+          '<th class="sticky-col-right">操作</th>' +
+        '</tr></thead><tbody>' + groupedBody + '</tbody></table></div>'
     ) +
   '</div>';
 }
@@ -855,13 +878,14 @@ export function renderIndicatorsView(state) {
  * ============================================================================ */
 export function getFilteredDispatchRows(state) {
   const allRows = groupMetricsByDp(state).filter(r => r.dp.disclose !== false);
-  const df = state.ui.dispatchFilter || { status: 'ALL', dept: 'ALL', pillar: 'ALL', keyword: '' };
+  const df = state.ui.dispatchFilter || { status: 'ALL', dept: 'ALL', pillar: 'ALL', cycle: 'ALL', keyword: '' };
   let rows = allRows.slice();
   if (df.status === 'UNASSIGNED') rows = rows.filter(r => !r.assigned);
   else if (df.status === 'ASSIGNED') rows = rows.filter(r => r.assigned && !r.published);
   else if (df.status === 'PUBLISHED') rows = rows.filter(r => r.published);
   if (df.dept && df.dept !== 'ALL') rows = rows.filter(r => r.planItems.some(i => i.deptId === df.dept));
   if (df.pillar && df.pillar !== 'ALL') rows = rows.filter(r => r.dp.pillar === df.pillar);
+  if (df.cycle && df.cycle !== 'ALL') rows = rows.filter(r => getEffectiveCollectCycle(state, r.dpCode) === df.cycle);
   if (df.keyword) {
     const kw = df.keyword.toLowerCase();
     rows = rows.filter(r =>
@@ -871,13 +895,14 @@ export function getFilteredDispatchRows(state) {
     );
   }
   const rank = (r) => (!r.assigned ? 0 : !r.published ? 1 : 2);
-  rows.sort((a, b) => rank(a) - rank(b));
+  // 保持指标列表顺序稳定，不在行内勾选部门或关闭浮层时突然跳行移位
   return rows;
 }
 
 export function renderDispatchView(state) {
-  const pendingSuggestions = state.aiSuggestions.filter(s => s.status === 'PENDING');
   const guard = renderStateGuard(state, 'dispatch');
+  const systems = state.indicatorSystems || [];
+  const activeSys = systems.find(s => s.id === state.activeSystemId) || systems[0] || null;
   const allRows = groupMetricsByDp(state).filter(r => r.dp.disclose !== false);
   const isEmpty = allRows.length === 0;
   const preview = computeDispatchPreview(state);
@@ -886,17 +911,22 @@ export function renderDispatchView(state) {
   const selectedSet = new Set(selectedCodes);
   const canPublish = preview.previewPackages.length > 0;
   const publishBtnLabel = preview.newRowCount > 0
-    ? (state.packages.length > 0 ? '确认补发变更任务包（+' + preview.newRowCount + '）' : '预览并生成任务包（' + preview.previewPackages.length + '）')
-    : '查看下发配置与同步';
+    ? (state.packages.length > 0 ? '补发变更任务（+' + preview.newRowCount + '）' : '下发任务（' + preview.previewPackages.length + '）')
+    : '下发确认';
 
   const headerHtml = '<div class="page-header">' +
     '<div class="page-header-left">' +
-      '<div class="page-title">任务下发与责任拆单</div>' +
+      (systems.length > 0
+        ? '<select class="select" style="width:280px;font-weight:500;" data-action="switch-indicator-system" data-testid="dispatch-select-system">' +
+            systems.map(s => '<option value="' + esc(s.id) + '" ' + (s.id === activeSys?.id ? 'selected' : '') + '>' + esc(s.period + ' - ' + s.name) + '</option>').join('') +
+          '</select>'
+        : '<div class="page-title">任务下发</div>') +
     '</div>' +
     (guard || isEmpty ? '' : (
       '<div class="inline-gap" style="flex-wrap:nowrap;flex-shrink:0;">' +
-        (state.ui.aiEnabled ? '<button class="btn btn-ai" data-action="open-ai-suggestions">AI 访谈融合建议（' + pendingSuggestions.length + '）</button>' : '') +
-        '<button class="btn" data-action="export-all-excel" data-testid="btn-export-dispatch-zip">导出分部门收资表</button>' +
+        (activeTab === 'assign' && preview.unassignedCodes.length > 0
+          ? '<button class="btn" data-action="dispatch-auto-assign-all">一键默认指派（' + preview.unassignedCodes.length + '）</button>'
+          : '') +
         '<button class="btn btn-primary" data-action="open-publish-drawer" ' + (canPublish ? '' : 'disabled') + '>' + publishBtnLabel + '</button>' +
       '</div>'
     )) +
@@ -907,24 +937,19 @@ export function renderDispatchView(state) {
   if (isEmpty) {
     return headerHtml + '<div class="page-content"><div class="empty-panel" data-testid="empty-dispatch-init">' +
       '<div class="empty-graphic"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg></div>' +
-      '<div class="empty-title">当前暂无可拆单下发的指标</div>' +
-      '<div class="inline-gap"><button class="btn btn-primary" data-action="go-route-indicators">前往配置指标体系</button>' + (state.ui.aiEnabled ? '<button class="btn btn-ai" data-action="ai-generate-indicators">AI 一键生成并拆单</button>' : '') + '</div>' +
+      '<div class="empty-title">当前指标体系暂无启披指标</div>' +
+      '<div class="inline-gap"><button class="btn btn-primary" data-action="go-route-indicators">前往 ESG 指标管理</button></div>' +
     '</div></div>';
   }
 
   const stepBarHtml = '<div class="dispatch-step-bar">' +
     '<div class="segmented">' +
-      '<button class="segmented-item ' + (activeTab === 'assign' ? 'active' : '') + '" data-action="dispatch-switch-tab" data-val="assign">1. 指标责任分派（' + preview.assignedIndicators + '/' + preview.totalIndicators + '）</button>' +
-      '<button class="segmented-item ' + (activeTab === 'preview' ? 'active' : '') + '" data-action="dispatch-switch-tab" data-val="preview">2. 任务包预览与策略（' + preview.previewPackages.length + ' 包）</button>' +
+      '<button class="segmented-item ' + (activeTab === 'assign' ? 'active' : '') + '" data-action="dispatch-switch-tab" data-val="assign">任务指派（' + preview.assignedIndicators + '/' + preview.totalIndicators + '）</button>' +
+      '<button class="segmented-item ' + (activeTab === 'preview' ? 'active' : '') + '" data-action="dispatch-switch-tab" data-val="preview">任务查看（' + preview.previewPackages.length + '）</button>' +
     '</div>' +
-    (state.packages.length > 0 ? '<span class="col-label">已下发 ' + state.packages.length + ' 个任务包</span>' : '') +
-  '</div>';
-
-  const summaryStrip = '<div class="summary-strip">' +
-    '<div class="summary-tile"><span class="summary-tile-label">待分派指标</span><span class="summary-tile-val ' + (preview.unassignedCodes.length > 0 ? 'warn' : 'success') + '">' + preview.unassignedCodes.length + '</span></div>' +
-    '<div class="summary-tile"><span class="summary-tile-label">已分派指标 / 坐标行</span><span class="summary-tile-val">' + preview.assignedIndicators + ' / ' + preview.totalPlanRows + '</span></div>' +
-    '<div class="summary-tile"><span class="summary-tile-label">多部门 / 多主体拆单</span><span class="summary-tile-val">' + preview.multiAssignedCodes.length + '</span></div>' +
-    '<div class="summary-tile"><span class="summary-tile-label">预计生成任务包</span><span class="summary-tile-val success">' + preview.previewPackages.length + '</span></div>' +
+    '<div class="inline-gap" style="gap:12px;">' +
+      '<span class="col-label">未指派 <strong data-testid="dispatch-unassigned-count" style="color:' + (preview.unassignedCodes.length > 0 ? 'var(--warn)' : 'var(--brand)') + ';">' + preview.unassignedCodes.length + '</strong> · 已指派 <strong>' + preview.assignedIndicators + '</strong> · 待生成任务 <strong>' + preview.previewPackages.length + '</strong></span>' +
+    '</div>' +
   '</div>';
 
   if (activeTab === 'preview') {
@@ -932,22 +957,21 @@ export function renderDispatchView(state) {
     const expandedPkgs = state.ui.expandedPreviewPkgs || [];
     return headerHtml + '<div class="page-content" data-testid="dispatch-preview-tab">' +
       stepBarHtml +
-      summaryStrip +
       (preview.unassignedCodes.length > 0
-        ? '<div class="alert-bar warn"><span>尚有 ' + preview.unassignedCodes.length + ' 项指标未分配责任部门，暂不会包含在本次任务包中。</span><button class="btn btn-sm" data-action="dispatch-filter-unassigned">返回分配</button></div>'
+        ? '<div class="alert-bar warn"><span>尚有 ' + preview.unassignedCodes.length + ' 项指标未指派责任部门，不会包含在本次任务中。</span><button class="btn btn-sm" data-action="dispatch-filter-unassigned">去指派</button></div>'
         : '') +
       '<div class="toolbar">' +
         '<div class="inline-gap">' +
           '<span class="col-label" style="font-weight:500;color:var(--text-primary);">打包粒度</span>' +
           '<div class="segmented">' +
-            '<button class="segmented-item ' + (strategy === 'BY_DEPT' ? 'active' : '') + '" data-action="set-pkg-strategy" data-val="BY_DEPT">按责任部门合并打包</button>' +
-            '<button class="segmented-item ' + (strategy === 'BY_DEPT_ORG' ? 'active' : '') + '" data-action="set-pkg-strategy" data-val="BY_DEPT_ORG">按部门 × 法人主体拆包</button>' +
+            '<button class="segmented-item ' + (strategy === 'BY_DEPT' ? 'active' : '') + '" data-action="set-pkg-strategy" data-val="BY_DEPT">按部门合并</button>' +
+            '<button class="segmented-item ' + (strategy === 'BY_DEPT_ORG' ? 'active' : '') + '" data-action="set-pkg-strategy" data-val="BY_DEPT_ORG">按部门 × 主体拆分</button>' +
           '</div>' +
         '</div>' +
         '<span class="col-label">新增 ' + preview.newPkgCount + ' 包 · 增量 +' + preview.newRowCount + ' 行</span>' +
       '</div>' +
       (preview.previewPackages.length === 0
-        ? '<div class="empty-panel"><div class="empty-title">暂无待生成的任务包，请先在第一步为指标分配责任部门</div><div class="inline-gap"><button class="btn btn-primary" data-action="dispatch-switch-tab" data-val="assign">前往分配责任部门</button><button class="btn" data-action="dispatch-auto-assign-all">按默认归口部门一键分配</button></div></div>'
+        ? '<div class="empty-panel"><div class="empty-title">暂无待下发任务，请先在「任务指派」中分配责任部门</div><div class="inline-gap"><button class="btn btn-primary" data-action="dispatch-switch-tab" data-val="assign">前往任务指派</button><button class="btn" data-action="dispatch-auto-assign-all">一键默认指派</button></div></div>'
         : '<div class="pkg-preview-list">' +
           preview.previewPackages.map(pkg => {
             const isExp = expandedPkgs.includes(pkg.key);
@@ -961,6 +985,13 @@ export function renderDispatchView(state) {
                   '<strong>' + esc(pkg.name) + '</strong>' +
                   statusBadge +
                   '<span class="cloud-tag">定量 ' + pkg.quantCount + ' · 定性 ' + pkg.qualCount + '</span>' +
+                  (pkg.monthlyCount > 0 || pkg.quarterlyCount > 0
+                    ? '<span class="cloud-tag">' + [
+                        pkg.monthlyCount > 0 ? '月度 ' + pkg.monthlyCount : '',
+                        pkg.quarterlyCount > 0 ? '季度 ' + pkg.quarterlyCount : '',
+                        pkg.annualCount > 0 ? '年度 ' + pkg.annualCount : ''
+                      ].filter(Boolean).join(' · ') + '</span>'
+                    : '') +
                 '</div>' +
                 '<div class="inline-gap">' +
                   '<label class="pkg-inline-field"><span>负责人</span><input class="input sm" style="width:104px;" value="' + esc(pkg.assignee) + '" data-action="edit-pkg-assignee" data-key="' + esc(pkg.key) + '" /></label>' +
@@ -968,12 +999,13 @@ export function renderDispatchView(state) {
                   '<label class="catalog-check-toggle"><input type="checkbox" ' + (pkg.shareActive ? 'checked' : '') + ' data-action="toggle-pkg-share" data-key="' + esc(pkg.key) + '" /><span>同步生成免登链接</span></label>' +
                 '</div>' +
               '</div>' +
-              (isExp ? '<div class="pkg-preview-body"><table class="cloud-table"><thead><tr><th>五级指标名称</th><th style="width:110px;">五级编号</th><th>统计主体与切片</th><th style="width:96px;">性质</th><th style="width:100px;">下发状态</th></tr></thead><tbody>' +
+              (isExp ? '<div class="pkg-preview-body"><table class="cloud-table"><thead><tr><th>指标名称</th><th style="width:110px;">编号</th><th>统计主体与切片</th><th style="width:86px;">性质</th><th style="width:128px;">填报周期</th><th style="width:100px;">下发状态</th></tr></thead><tbody>' +
                 pkg.items.map(it => '<tr>' +
                   '<td><strong>' + esc(it.dp.name) + '</strong></td>' +
                   '<td><span class="code-mono">' + esc(it.dpCode) + '</span></td>' +
                   '<td><span class="cloud-tag">' + esc(it.orgName + ' · ' + it.sliceLabel) + '</span></td>' +
                   '<td><span class="nature-pill">' + (it.dp.sheetType === 'QUANT' ? '定量' : '定性') + '</span></td>' +
+                  '<td>' + cyclePill(it.collectCycle) + (it.collectCycle !== 'ANNUAL' ? ' <span class="col-label">' + esc(getTimeAggLabel(it.timeAggRule)) + '</span>' : '') + '</td>' +
                   '<td>' + (it.matchedEntry ? '<span class="pill-status pill-success">已在包内</span>' : '<span class="pill-status pill-info">本次新增</span>') + '</td>' +
                 '</tr>').join('') +
               '</tbody></table></div>' : '') +
@@ -984,37 +1016,38 @@ export function renderDispatchView(state) {
     '</div>';
   }
 
-  const df = state.ui.dispatchFilter || { status: 'ALL', dept: 'ALL', pillar: 'ALL', keyword: '' };
+  const df = state.ui.dispatchFilter || { status: 'ALL', dept: 'ALL', pillar: 'ALL', cycle: 'ALL', keyword: '' };
   const rows = getFilteredDispatchRows(state);
   const allChecked = rows.length > 0 && rows.every(r => selectedSet.has(r.dpCode));
+  const openDeptPopoverDp = state.ui.dispatchDeptPopoverDp || null;
 
   return headerHtml + '<div class="page-content" data-testid="dispatch-assign-tab">' +
     stepBarHtml +
-    (state.ui.viewState === 'error_ai' && state.ui.aiEnabled ? '<div class="alert-bar warn" data-testid="banner-ai-degraded"><span>AI 访谈融合服务超时，已自动降级为静态主字典手工拆单模式。</span><button class="btn btn-sm" data-action="retry-normal">重试连接</button></div>' : '') +
-    summaryStrip +
     '<div class="toolbar">' +
       '<div class="inline-gap">' +
-        '<input class="input sm" style="width:200px;" placeholder="搜索指标名称或编号" value="' + esc(df.keyword) + '" data-action="dispatch-keyword" />' +
-        '<select class="select sm" style="width:142px;" data-action="dispatch-status-filter">' +
-          '<option value="ALL" ' + (df.status === 'ALL' ? 'selected' : '') + '>全部分派态（' + allRows.length + '）</option>' +
-          '<option value="UNASSIGNED" ' + (df.status === 'UNASSIGNED' ? 'selected' : '') + '>未分派（' + preview.unassignedCodes.length + '）</option>' +
+        '<input class="input sm" style="width:180px;" placeholder="搜索指标名称或编号" value="' + esc(df.keyword) + '" data-action="dispatch-keyword" />' +
+        '<select class="select sm" style="width:132px;" data-action="dispatch-status-filter">' +
+          '<option value="ALL" ' + (df.status === 'ALL' ? 'selected' : '') + '>全部状态（' + allRows.length + '）</option>' +
+          '<option value="UNASSIGNED" ' + (df.status === 'UNASSIGNED' ? 'selected' : '') + '>未指派（' + preview.unassignedCodes.length + '）</option>' +
           '<option value="ASSIGNED" ' + (df.status === 'ASSIGNED' ? 'selected' : '') + '>待下发</option>' +
           '<option value="PUBLISHED" ' + (df.status === 'PUBLISHED' ? 'selected' : '') + '>已下发</option>' +
         '</select>' +
-        '<select class="select sm" style="width:158px;" data-action="dispatch-dept-filter">' +
+        '<select class="select sm" style="width:138px;" data-action="dispatch-dept-filter">' +
           '<option value="ALL" ' + (df.dept === 'ALL' ? 'selected' : '') + '>全部责任部门</option>' +
           state.batch.departments.map(d => '<option value="' + esc(d.id) + '" ' + (df.dept === d.id ? 'selected' : '') + '>' + esc(d.name) + '</option>').join('') +
         '</select>' +
-        '<select class="select sm" style="width:116px;" data-action="dispatch-pillar-filter">' +
+        '<select class="select sm" style="width:106px;" data-action="dispatch-pillar-filter">' +
           '<option value="ALL" ' + (df.pillar === 'ALL' ? 'selected' : '') + '>全部维度</option>' +
           '<option value="E" ' + (df.pillar === 'E' ? 'selected' : '') + '>环境 E</option>' +
           '<option value="S" ' + (df.pillar === 'S' ? 'selected' : '') + '>社会 S</option>' +
           '<option value="G" ' + (df.pillar === 'G' ? 'selected' : '') + '>治理 G</option>' +
         '</select>' +
+        '<select class="select sm" style="width:106px;" data-action="dispatch-cycle-filter">' +
+          '<option value="ALL" ' + ((df.cycle || 'ALL') === 'ALL' ? 'selected' : '') + '>全部周期</option>' +
+          COLLECT_CYCLE_OPTIONS.map(c => '<option value="' + esc(c.value) + '" ' + (df.cycle === c.value ? 'selected' : '') + '>' + esc(c.label) + '</option>').join('') +
+        '</select>' +
       '</div>' +
       '<div class="inline-gap">' +
-        (preview.unassignedCodes.length > 0 ? '<button class="btn btn-sm" data-action="dispatch-auto-assign-all">按默认归口部门一键分配（' + preview.unassignedCodes.length + '）</button>' : '') +
-        '<button class="btn btn-sm" data-action="dispatch-switch-tab" data-val="preview" ' + (canPublish ? '' : 'disabled') + '>下一步：预览任务包（' + preview.previewPackages.length + '） →</button>' +
       '</div>' +
     '</div>' +
     (selectedCodes.length > 0 ? (
@@ -1029,34 +1062,74 @@ export function renderDispatchView(state) {
             '<option value="ORG-ALL">全集团统筹</option>' +
             state.batch.orgs.map(o => '<option value="' + esc(o.id) + '">' + esc(o.name) + '</option>').join('') +
           '</select>' +
+          '<select class="select sm" id="batch-assign-cycle" style="width:118px;">' +
+            '<option value="KEEP">保持原周期</option>' +
+            COLLECT_CYCLE_OPTIONS.map(c => '<option value="' + esc(c.value) + '">设为' + esc(c.label) + '</option>').join('') +
+          '</select>' +
           '<select class="select sm" id="batch-assign-mode" style="width:128px;">' +
-            '<option value="REPLACE">覆盖原分派</option>' +
+            '<option value="REPLACE">覆盖原指派</option>' +
             '<option value="APPEND">追加协同部门</option>' +
           '</select>' +
-          '<button class="btn btn-sm btn-primary" data-action="confirm-batch-assign">批量应用分派</button>' +
+          '<button class="btn btn-sm btn-primary" data-action="confirm-batch-assign">批量指派</button>' +
         '</div>' +
         '<button class="btn-link" data-action="dispatch-clear-selected">取消勾选</button>' +
       '</div>'
     ) : '') +
     (rows.length === 0
       ? '<div class="empty-panel"><div class="empty-title">当前筛选条件下无指标</div><button class="btn btn-sm" data-action="dispatch-reset-filter">重置筛选</button></div>'
-      : '<div class="table-wrap"><table class="cloud-table"><thead><tr>' +
+      : '<div class="table-wrap" style="overflow:visible;"><table class="cloud-table"><thead><tr>' +
           '<th style="width:42px;text-align:center;"><input type="checkbox" ' + (allChecked ? 'checked' : '') + ' data-action="dispatch-toggle-all" /></th>' +
-          '<th style="min-width:220px;">指标名称</th><th>责任部门</th><th style="min-width:240px;">分拆统计主体与切片边界</th><th style="width:88px;">状态</th><th style="width:112px;">汇总规则</th><th style="width:100px;">操作</th>' +
+          '<th style="min-width:230px;">指标名称</th><th style="min-width:230px;">责任部门</th><th style="width:116px;">填报周期</th><th style="width:84px;">状态</th><th style="width:186px;">汇总规则</th><th style="width:88px;">操作</th>' +
         '</tr></thead><tbody>' +
         rows.map(r => {
           const checked = selectedSet.has(r.dpCode);
           const statusHtml = !r.assigned
-            ? '<span class="pill-status pill-warn">未分派</span>'
+            ? '<span class="pill-status pill-warn">未指派</span>'
             : (r.published ? '<span class="pill-status pill-success">已下发</span>' : '<span class="pill-status pill-info">待下发</span>');
-          return '<tr class="' + (checked ? 'row-picked' : '') + '">' +
+          const assignedDeptIds = [...new Set((r.planItems || []).map(i => i.deptId))];
+          const deptTagsHtml = assignedDeptIds.map(did => {
+            const dObj = state.batch.departments.find(d => d.id === did);
+            const dName = dObj ? dObj.name : ((r.planItems.find(i => i.deptId === did) || {}).deptName || did);
+            return '<span class="cloud-tag org" style="gap:4px;">' + esc(dName) +
+              '<button class="btn-link" style="font-size:11px;padding:0 2px;line-height:1;" title="移除该部门" data-action="dispatch-inline-remove-dept" data-dp="' + esc(r.dpCode) + '" data-dept="' + esc(did) + '">×</button>' +
+            '</span>';
+          }).join('');
+          const isPopOpen = openDeptPopoverDp === r.dpCode;
+          const deptPopHtml = isPopOpen
+            ? '<div class="inline-dept-popover" data-testid="dept-popover-' + esc(r.dpCode) + '">' +
+                '<div class="th-filter-body">' +
+                  state.batch.departments.map(d => {
+                    const hasDept = assignedDeptIds.includes(d.id);
+                    return '<label class="th-filter-opt">' +
+                      '<input type="checkbox" ' + (hasDept ? 'checked' : '') + ' data-action="dispatch-inline-toggle-dept" data-dp="' + esc(r.dpCode) + '" data-dept="' + esc(d.id) + '" />' +
+                      '<span>' + esc(d.name) + '</span>' +
+                    '</label>';
+                  }).join('') +
+                '</div>' +
+                '<div class="th-filter-foot">' +
+                  '<button class="btn btn-primary btn-sm" style="height:24px;padding:0 10px;font-size:12px;" data-action="dispatch-close-dept-popover">完成</button>' +
+                '</div>' +
+              '</div>'
+            : '';
+          const curRule = getEffectiveAggRule(state, r.dpCode);
+          const ruleOpts = AGG_RULE_OPTIONS[r.dp.sheetType === 'QUAL' ? 'QUAL' : 'QUANT'] || AGG_RULE_OPTIONS.QUANT;
+          const curCycle = getEffectiveCollectCycle(state, r.dpCode);
+          return '<tr class="' + (checked ? 'row-picked' : '') + '" data-dp="' + esc(r.dpCode) + '">' +
             '<td style="text-align:center;"><input type="checkbox" ' + (checked ? 'checked' : '') + ' data-action="dispatch-toggle-one" data-dp="' + esc(r.dpCode) + '" /></td>' +
             '<td><div class="stack"><strong>' + esc(r.dp.name) + '</strong><span class="code-mono">' + esc(r.dpCode) + ' · ' + esc(r.dp.level2 || '') + '</span></div></td>' +
-            '<td><div class="inline-gap">' + (r.depts.length > 0 ? r.depts.map(d => '<span class="cloud-tag org">' + esc(d) + '</span>').join('') : '<span class="col-label">未分配</span>') + '</div></td>' +
-            '<td><div class="inline-gap">' + (r.planItems.length > 0 ? r.planItems.slice(0, 2).map(i => '<span class="cloud-tag">' + esc(i.orgName + ' · ' + i.sliceLabel) + '</span>').join('') + (r.planItems.length > 2 ? '<span class="cloud-tag">+' + (r.planItems.length - 2) + '</span>' : '') : '<span class="col-label">待配置主体/切片</span>') + '</div></td>' +
+            '<td><div class="inline-dept-cell">' +
+              deptTagsHtml +
+              '<button class="inline-dept-add-btn" title="添加责任部门" data-action="dispatch-toggle-dept-popover" data-dp="' + esc(r.dpCode) + '" data-testid="btn-add-dept-' + esc(r.dpCode) + '">+</button>' +
+              deptPopHtml +
+            '</div></td>' +
+            '<td><select class="select sm" style="width:98px;height:28px;font-size:12px;" data-action="dispatch-inline-cycle" data-dp="' + esc(r.dpCode) + '" data-testid="select-cycle-' + esc(r.dpCode) + '">' +
+              COLLECT_CYCLE_OPTIONS.map(c => '<option value="' + esc(c.value) + '" ' + (c.value === curCycle ? 'selected' : '') + '>' + esc(c.label) + '</option>').join('') +
+            '</select></td>' +
             '<td>' + statusHtml + '</td>' +
-            '<td><div class="inline-gap"><span class="code-mono">' + esc(getEffectiveAggRule(state, r.dpCode)) + '</span>' + (state.aggRuleOverrides?.[r.dpCode] ? '<span class="pill-status pill-info">自定义</span>' : '') + '</div></td>' +
-            '<td><button class="btn-link" data-action="open-dispatch-editor" data-dp="' + esc(r.dpCode) + '">拆单/规则</button></td>' +
+            '<td><select class="select sm" style="width:176px;height:28px;font-size:12px;" data-action="dispatch-inline-agg-rule" data-dp="' + esc(r.dpCode) + '" data-testid="select-agg-' + esc(r.dpCode) + '">' +
+              ruleOpts.map(opt => '<option value="' + esc(opt.value) + '" ' + (opt.value === curRule ? 'selected' : '') + '>' + esc(opt.label) + '</option>').join('') +
+            '</select></td>' +
+            '<td><button class="btn-link" data-action="open-dispatch-editor" data-dp="' + esc(r.dpCode) + '">高级配置</button></td>' +
           '</tr>';
         }).join('') +
         '</tbody></table></div>'
@@ -1074,7 +1147,7 @@ export function renderTasksView(state) {
   const isEmpty = state.packages.length === 0;
 
   const headerHtml = '<div class="page-header">' +
-    '<div class="page-title">ESG任务填报</div>' +
+    '<div class="page-title">任务填报</div>' +
     (guard || isEmpty ? '' : '<div class="inline-gap"><button class="btn" data-action="open-urge-modal" data-pkg="ALL_PENDING">生成催办单</button></div>') +
   '</div>';
 
@@ -1094,9 +1167,14 @@ export function renderTasksView(state) {
   const ePct = calcPct(leafEntries.filter(e => getEffectiveDp(state, e.dpCode).pillar === 'E'));
   const sPct = calcPct(leafEntries.filter(e => getEffectiveDp(state, e.dpCode).pillar === 'S'));
   const gPct = calcPct(leafEntries.filter(e => getEffectiveDp(state, e.dpCode).pillar === 'G'));
-  const p0Items = leafEntries.filter(e => e.priority === 'P0');
-  const p0Pct = calcPct(p0Items);
-  const p0Pending = p0Items.filter(e => e.auditStatus !== 'FINAL_APPROVED');
+  let totalFilledPeriods = 0;
+  let totalExpectedPeriods = 0;
+  for (const e of leafEntries) {
+    const ps = computeEntryPeriodStats(state, e);
+    totalFilledPeriods += ps.filledCount;
+    totalExpectedPeriods += ps.expectedCount;
+  }
+  const periodPct = totalExpectedPeriods === 0 ? 0 : Math.round((totalFilledPeriods / totalExpectedPeriods) * 100);
 
   const pkgRows = state.packages.map(pkg => ({
     pkg,
@@ -1118,11 +1196,10 @@ export function renderTasksView(state) {
       '<div class="progress-grid-4">' +
         '<div class="progress-mini-card"><div><div class="progress-label-row"><span class="progress-bar-icon" style="background:#3AB86E;"></span><span class="progress-label-text">环境</span></div><div class="progress-big-num">' + ePct + '%</div></div>' + renderRing(ePct, 74, 9, '#3AB86E') + '</div>' +
         '<div class="progress-mini-card"><div><div class="progress-label-row"><span class="progress-bar-icon" style="background:#F0D56C;"></span><span class="progress-label-text">社会</span></div><div class="progress-big-num">' + sPct + '%</div></div>' + renderRing(sPct, 74, 9, '#F0D56C') + '</div>' +
-        '<div class="progress-mini-card"><div><div class="progress-label-row"><span class="progress-bar-icon" style="background:#6E9FDA;"></span><span class="progress-label-text">公司治理</span></div><div class="progress-big-num">' + gPct + '%</div></div>' + renderRing(gPct, 74, 9, '#6E9FDA') + '</div>' +
-        '<div class="progress-mini-card"><div><div class="progress-label-row"><span class="progress-bar-icon" style="background:#B0444B;"></span><span class="progress-label-text">P0 强制项</span></div><div class="progress-big-num">' + p0Pct + '%</div></div>' + renderRing(p0Pct, 74, 9, '#B0444B') + '</div>' +
+        '<div class="progress-mini-card"><div><div class="progress-label-row"><span class="progress-bar-icon" style="background:#6E9FDA;"></span><span class="progress-label-text">治理</span></div><div class="progress-big-num">' + gPct + '%</div></div>' + renderRing(gPct, 74, 9, '#6E9FDA') + '</div>' +
+        '<div class="progress-mini-card"><div><div class="progress-label-row"><span class="progress-bar-icon" style="background:#048677;"></span><span class="progress-label-text">期次齐备率</span></div><div class="progress-big-num">' + periodPct + '%</div></div>' + renderRing(periodPct, 74, 9, '#048677') + '</div>' +
       '</div>' +
     '</div>' +
-    (p0Pending.length > 0 ? '<div class="alert-bar warn"><div class="inline-gap"><span class="pill-status pill-danger">P0 待闭环</span><span>' + p0Pending.length + ' 项强制项尚未完成：' + p0Pending.slice(0, 3).map(e => esc(e.deptName + '·' + e.orgName + '·' + getEffectiveDp(state, e.dpCode).name)).join('、') + (p0Pending.length > 3 ? ' 等' : '') + '</span></div><button class="btn btn-sm btn-primary" data-action="open-urge-modal" data-pkg="ALL_PENDING">精准催办</button></div>' : '') +
     '<div class="toolbar">' +
       '<div class="section-title">填报任务列表</div>' +
       '<select class="select" style="width:180px;" data-action="task-status-filter">' +
@@ -1139,7 +1216,7 @@ export function renderTasksView(state) {
       : '<div class="task-card-list">' + pkgRows.map(({ pkg, m }) =>
         '<div class="task-row-card ' + (pkg.level >= 2 ? 'sub-card ' : '') + (m.rejected > 0 ? 'rejected-card' : '') + '">' +
           '<div class="task-col-name"><div class="inline-gap">' + (pkg.level >= 2 ? '<span class="pill-status pill-info">二级子包</span>' : '') + '<strong>' + esc(pkg.name) + '</strong></div><span class="col-label">' + esc(pkg.deptName) + ' · ' + esc(pkg.orgName) + '</span></div>' +
-          '<div class="task-col"><span class="col-label">填报状态</span><div class="inline-gap">' + packagePill(m.status) + (m.p0Pending > 0 ? '<span class="pill-status pill-danger">P0缺 ' + m.p0Pending + '</span>' : '') + '</div></div>' +
+          '<div class="task-col"><span class="col-label">填报状态</span><div class="inline-gap">' + packagePill(m.status) + '</div></div>' +
           '<div class="task-col-progress"><div class="inline-gap" style="justify-content:space-between;"><span class="col-label">填报进度</span><span class="col-label"><strong style="color:var(--text-primary);">' + m.completed + '</strong>/' + m.total + '</span></div><div class="bar-track"><div class="bar-fill ' + (m.rejected > 0 ? 'danger' : '') + '" style="width:' + m.rate + '%"></div></div></div>' +
           '<div class="task-col-update"><span class="col-label">负责人：' + esc(pkg.assignee) + '</span><span class="col-label">截止：' + esc(pkg.deadline) + (pkg.urgeCount > 0 ? ' · 已催 ' + pkg.urgeCount + ' 次' : '') + '</span></div>' +
           '<div class="task-col-ops">' +
@@ -1161,11 +1238,15 @@ function renderOrgTaskDetailView(state) {
   const quantEntries = pkgEntries.filter(e => e.sheetType === 'QUANT');
   const qualEntries = pkgEntries.filter(e => e.sheetType === 'QUAL');
   const activeSheet = state.ui.fillSheet;
-  const visibleEntries = activeSheet === 'QUANT' ? quantEntries : qualEntries;
+  const fillCycleFilter = state.ui.fillCycleFilter || 'ALL';
+  const sheetEntries = activeSheet === 'QUANT' ? quantEntries : qualEntries;
+  const visibleEntries = fillCycleFilter === 'ALL'
+    ? sheetEntries
+    : sheetEntries.filter(e => (e.collectCycle || getEffectiveCollectCycle(state, e.dpCode)) === fillCycleFilter);
   const hasErrors = Object.keys(state.ui.fieldErrors || {}).length > 0;
 
   const headerHtml = '<div class="page-header tall">' +
-    '<div class="breadcrumb-nav"><button class="breadcrumb-back" data-action="back-task-list">‹ ESG任务填报</button><span>/</span><span style="color:var(--text-primary);">' + esc(pkg.name) + '</span></div>' +
+    '<div class="breadcrumb-nav"><button class="breadcrumb-back" data-action="back-task-list">‹ 任务填报</button><span>/</span><span style="color:var(--text-primary);">' + esc(pkg.name) + '</span></div>' +
     '<div class="toolbar">' +
       '<div class="inline-gap" style="gap:16px;">' +
         '<span class="page-title-lg">' + esc(pkg.name) + '</span>' +
@@ -1187,9 +1268,15 @@ function renderOrgTaskDetailView(state) {
   return headerHtml + '<div class="page-content">' +
     (state.ui.viewState === 'error_conflict' ? '<div class="alert-bar danger" data-testid="banner-conflict"><span>并发冲突（409）：该指标行已被其他人修改，请刷新最新版本。</span><button class="btn btn-sm btn-primary" data-action="retry-normal">刷新版本</button></div>' : '') +
     '<div class="toolbar">' +
-      '<div class="segmented">' +
-        '<button class="segmented-item ' + (activeSheet === 'QUANT' ? 'active' : '') + '" data-action="fill-sheet" data-val="QUANT">定量收资表（' + quantEntries.length + '）</button>' +
-        '<button class="segmented-item ' + (activeSheet === 'QUAL' ? 'active' : '') + '" data-action="fill-sheet" data-val="QUAL">定性收资表（' + qualEntries.length + '）</button>' +
+      '<div class="inline-gap">' +
+        '<div class="segmented">' +
+          '<button class="segmented-item ' + (activeSheet === 'QUANT' ? 'active' : '') + '" data-action="fill-sheet" data-val="QUANT">定量收资表（' + quantEntries.length + '）</button>' +
+          '<button class="segmented-item ' + (activeSheet === 'QUAL' ? 'active' : '') + '" data-action="fill-sheet" data-val="QUAL">定性收资表（' + qualEntries.length + '）</button>' +
+        '</div>' +
+        '<select class="select sm" style="width:116px;" data-action="fill-cycle-filter">' +
+          '<option value="ALL" ' + (fillCycleFilter === 'ALL' ? 'selected' : '') + '>全部周期</option>' +
+          COLLECT_CYCLE_OPTIONS.map(c => '<option value="' + esc(c.value) + '" ' + (fillCycleFilter === c.value ? 'selected' : '') + '>' + esc(c.label) + '</option>').join('') +
+        '</select>' +
       '</div>' +
       '<span class="col-label">责任部门：' + esc(pkg.deptName) + ' · 负责人：' + esc(pkg.assignee) + ' · 截止：' + esc(pkg.deadline) + '</span>' +
     '</div>' +
@@ -1201,8 +1288,9 @@ function renderOrgTaskDetailView(state) {
 }
 
 function renderQuantTable(state, pkg, entries) {
+  const expandedPeriods = state.ui.expandedPeriodEntries || [];
   return '<div class="table-wrap"><table class="cloud-table"><thead><tr>' +
-    '<th style="min-width:190px;">指标与统计边界</th><th>历史参考</th><th style="min-width:220px;">本年填报内容</th><th>底稿凭证</th><th style="min-width:160px;">状态与操作</th>' +
+    '<th style="min-width:200px;">指标与统计边界</th><th style="width:112px;">填报周期</th><th>历史参考</th><th style="min-width:230px;">本年填报内容</th><th>底稿凭证</th><th style="min-width:160px;">状态与操作</th>' +
     '</tr></thead><tbody>' +
     entries.map(e => {
       const dp = getEffectiveDp(state, e.dpCode);
@@ -1211,20 +1299,57 @@ function renderQuantTable(state, pkg, entries) {
       const isDelegated = e.entryMode === 'DELEGATED_AGG';
       const children = isDelegated ? state.entries.filter(c => c.parentEntryId === e.id) : [];
       const isLocked = e.auditStatus === 'FINAL_APPROVED' || isDelegated;
+      const pStats = computeEntryPeriodStats(state, e);
+      const isMultiPeriod = !isDelegated && pStats.cycle !== 'ANNUAL';
+      const isPeriodOpen = expandedPeriods.includes(e.id);
       const unitOptions = (dp.allowedUnits.length ? dp.allowedUnits : [e.stdUnit || '个']).map(u => '<option value="' + esc(u) + '" ' + (u === e.rawUnit ? 'selected' : '') + '>' + esc(u) + '</option>').join('');
       const valCell = isDelegated
         ? '<div class="stack"><span class="pill-status pill-info">已二次拆单（' + children.length + ' 子包）</span><div><span class="val-em">' + (e.stdValue !== null ? e.stdValue : '待汇总') + '</span><span class="val-unit">' + (e.stdValue !== null ? esc(e.stdUnit) : '') + '</span></div><button class="btn-link" style="text-align:left;" data-action="open-sub-entries" data-entry="' + esc(e.id) + '">查看子包明细</button></div>'
+        : isMultiPeriod
+          ? '<div class="stack" style="gap:5px;">' +
+              '<div class="inline-gap" style="gap:6px;flex-wrap:nowrap;">' +
+                '<span class="val-em" style="font-size:15px;">' + (e.rawValue !== '' && e.rawValue !== null && e.rawValue !== undefined ? esc(e.rawValue) : '待按期填报') + '</span>' +
+                '<select class="select sm" style="width:88px;height:26px;" ' + (isLocked ? 'disabled' : '') + ' data-action="edit-raw-unit" data-entry="' + esc(e.id) + '">' + unitOptions + '</select>' +
+                '<button class="btn btn-sm" style="height:26px;padding:0 9px;font-size:12px;" data-action="toggle-period-grid" data-entry="' + esc(e.id) + '" data-testid="btn-period-grid-' + esc(e.id) + '">' + (isPeriodOpen ? '收起期次' : '按期填报') + '</button>' +
+              '</div>' +
+              '<div class="inline-gap" style="gap:6px;">' +
+                '<span class="col-label">' + esc(getTimeAggLabel(pStats.timeAgg)) + '</span>' +
+                (e.stdValue !== null && e.rawUnit !== e.stdUnit ? '<span class="pill-status pill-info">换算：' + e.stdValue + ' ' + esc(e.stdUnit) + '</span>' : '') +
+                (pStats.missingLabels.length > 0 ? '<span class="pill-status pill-warn">缺 ' + esc(pStats.missingLabels.slice(0, 3).join('、')) + (pStats.missingLabels.length > 3 ? '等' + pStats.missingLabels.length + '期' : '') + '</span>' : '<span class="pill-status pill-success">全期齐备</span>') +
+              '</div>' +
+              (e.yoyAlert ? '<span class="pill-status pill-warn">较上年波动超50%</span>' : '') +
+            '</div>'
         : '<div class="stack"><div class="inline-gap" style="gap:6px;flex-wrap:nowrap;"><input class="input sm ' + (err ? 'error' : '') + '" style="width:110px;" placeholder="请输入数值" value="' + esc(e.rawValue) + '" ' + (isLocked ? 'disabled' : '') + ' data-action="edit-raw-val" data-entry="' + esc(e.id) + '" /><select class="select sm" style="width:94px;" ' + (isLocked ? 'disabled' : '') + ' data-action="edit-raw-unit" data-entry="' + esc(e.id) + '">' + unitOptions + '</select></div>' +
           (err ? '<span class="field-error">' + esc(err) + '</span>' : '') +
           (!err && e.stdValue !== null && e.rawUnit !== e.stdUnit ? '<span class="pill-status pill-info">标准换算：' + e.stdValue + ' ' + esc(e.stdUnit) + '</span>' : '') +
           (e.yoyAlert ? '<span class="pill-status pill-warn">较上年波动超50%</span>' : '') + '</div>';
+      const periodRowHtml = (isMultiPeriod && isPeriodOpen)
+        ? '<tr class="period-expand-row" data-testid="period-grid-' + esc(e.id) + '"><td colspan="6">' +
+            '<div class="period-grid-panel">' +
+              '<div class="period-grid-head">' +
+                '<div class="inline-gap"><strong>' + esc(dp.name) + ' · ' + esc(getCycleLabel(pStats.cycle)) + '明细填报</strong><span class="col-label">单位：' + esc(e.rawUnit || e.stdUnit || '-') + ' · 时间汇总：' + esc(getTimeAggLabel(pStats.timeAgg)) + '</span></div>' +
+                '<span class="col-label">当前汇总值：<strong style="color:var(--brand);font-size:14px;">' + (e.stdValue !== null ? e.stdValue + ' ' + esc(e.stdUnit) : '待填报') + '</strong>（已填 ' + pStats.filledCount + '/' + pStats.expectedCount + ' 期）</span>' +
+              '</div>' +
+              '<div class="period-grid-cells ' + (pStats.cycle === 'MONTHLY' ? 'cols-6' : 'cols-4') + '">' +
+                pStats.expectedSlots.map(slot => {
+                  const v = (e.periodValues || {})[slot.key] ?? '';
+                  return '<label class="period-cell-item">' +
+                    '<span class="period-cell-label">' + esc(slot.label) + '</span>' +
+                    '<input class="input sm" type="text" placeholder="数值" value="' + esc(v) + '" ' + (isLocked ? 'disabled' : '') + ' data-action="edit-period-val" data-entry="' + esc(e.id) + '" data-period="' + esc(slot.key) + '" data-testid="input-period-' + esc(e.id) + '-' + esc(slot.key) + '" />' +
+                  '</label>';
+                }).join('') +
+              '</div>' +
+            '</div>' +
+          '</td></tr>'
+        : '';
       return '<tr class="' + (e.auditStatus === 'REJECTED' ? 'row-rejected ' : '') + (isDelegated ? 'row-delegated' : '') + '">' +
         '<td><div class="stack"><div class="inline-gap"><strong>' + esc(dp.name) + '</strong>' + priorityPill(e.priority) + '</div><span class="cloud-tag org">' + esc(e.orgName) + ' · ' + esc(e.sliceLabel) + '</span></div></td>' +
+        '<td><div class="stack" style="gap:4px;">' + cyclePill(pStats.cycle) + '<span class="col-label">' + pStats.filledCount + '/' + pStats.expectedCount + (pStats.cycle === 'MONTHLY' ? ' 月' : pStats.cycle === 'QUARTERLY' ? ' 季' : ' 年') + '</span></div></td>' +
         '<td><div class="stack" style="white-space:nowrap;"><span class="col-label">2024: ' + esc(e.history2024 || '-') + '</span><span class="col-label">2025: ' + esc(e.history2025 || '-') + '</span></div></td>' +
         '<td>' + valCell + '</td>' +
         '<td><div class="stack">' + evidencePill(e.evidenceStatus) + '<button class="btn-link" style="text-align:left;" data-action="open-entry-evidences" data-entry="' + esc(e.id) + '">底稿（' + evCount + '）</button></div></td>' +
         '<td><div class="stack">' + auditPill(e.auditStatus) + (e.auditStatus === 'REJECTED' && e.rejectReason ? '<span class="field-error">' + esc(e.rejectReason) + '</span>' : '') + '<div class="inline-gap" style="gap:12px;"><button class="btn-link" data-action="open-indicator-detail" data-entry="' + esc(e.id) + '">口径/详情</button>' + (!isDelegated && pkg.level === 1 && state.batch.orgs.length > 1 && e.auditStatus !== 'FINAL_APPROVED' ? '<button class="btn-link" data-action="open-delegate-modal" data-entry="' + esc(e.id) + '">二次拆单</button>' : '') + '</div></div></td>' +
-      '</tr>';
+      '</tr>' + periodRowHtml;
     }).join('') +
     '</tbody></table></div>';
 }
@@ -1259,7 +1384,7 @@ function renderIndicatorFillSubView(state) {
   const mode = aiOn ? state.ui.qaTab : 'faq';
 
   return '<div class="page-header tall">' +
-    '<div class="breadcrumb-nav"><button class="breadcrumb-back" data-action="back-task-list">‹ ESG任务填报</button><span>/</span><button class="breadcrumb-back" data-action="back-task-detail">' + esc(pkg.name) + '</button><span>/</span><span style="color:var(--text-primary);">' + esc(dp?.name || '指标详情') + '</span></div>' +
+    '<div class="breadcrumb-nav"><button class="breadcrumb-back" data-action="back-task-list">‹ 任务填报</button><span>/</span><button class="breadcrumb-back" data-action="back-task-detail">' + esc(pkg.name) + '</button><span>/</span><span style="color:var(--text-primary);">' + esc(dp?.name || '指标详情') + '</span></div>' +
     '<div class="toolbar">' +
       '<div class="inline-gap"><span class="page-title-lg">' + esc(dp?.name || '') + '</span>' + (entry ? auditPill(entry.auditStatus) : '') + (entry ? priorityPill(entry.priority) : '') + '</div>' +
       '<div class="inline-gap"><button class="btn" data-action="open-entry-evidences" data-entry="' + esc(entry?.id || '') + '">查看底稿</button><button class="btn btn-primary" data-action="back-task-detail">返回指标列表</button></div>' +
@@ -1302,7 +1427,7 @@ export function renderMatrixView(state) {
   const isEmpty = getLeafEntries(state.entries).length === 0;
 
   const headerHtml = '<div class="page-header">' +
-    '<div class="page-title">进度矩阵与催办</div>' +
+    '<div class="page-title">进度查看</div>' +
     (guard || isEmpty ? '' : '<div class="inline-gap"><button class="btn btn-primary" data-action="open-urge-modal" data-pkg="ALL_PENDING">生成催办单</button></div>') +
   '</div>';
 
@@ -1315,13 +1440,33 @@ export function renderMatrixView(state) {
       '<div class="inline-gap"><button class="btn btn-primary" data-action="go-route-dispatch">前往任务下发</button></div>' +
     '</div></div>';
   }
-  const matrix = computeMatrixBoard(state);
-  const leafEntries = getLeafEntries(state.entries);
+  const matrixCycle = state.ui.matrixCycleFilter || 'ALL';
+  const matrix = computeMatrixBoard(state, matrixCycle);
+  const allLeafEntries = getLeafEntries(state.entries);
+  const leafEntries = matrixCycle === 'ALL'
+    ? allLeafEntries
+    : allLeafEntries.filter(e => (e.collectCycle || getEffectiveCollectCycle(state, e.dpCode)) === matrixCycle);
   const readyCount = leafEntries.filter(e => e.auditStatus === 'FINAL_APPROVED').length;
   const rejectedCount = leafEntries.filter(e => e.auditStatus === 'REJECTED').length;
   const pendingCount = leafEntries.length - readyCount - rejectedCount;
+  let filledPeriods = 0;
+  let expectedPeriods = 0;
+  for (const e of leafEntries) {
+    const ps = computeEntryPeriodStats(state, e);
+    filledPeriods += ps.filledCount;
+    expectedPeriods += ps.expectedCount;
+  }
 
   return headerHtml + '<div class="page-content">' +
+    '<div class="toolbar">' +
+      '<div class="segmented">' +
+        '<button class="segmented-item ' + (matrixCycle === 'ALL' ? 'active' : '') + '" data-action="matrix-cycle-filter" data-val="ALL">全部周期</button>' +
+        '<button class="segmented-item ' + (matrixCycle === 'MONTHLY' ? 'active' : '') + '" data-action="matrix-cycle-filter" data-val="MONTHLY">月度</button>' +
+        '<button class="segmented-item ' + (matrixCycle === 'QUARTERLY' ? 'active' : '') + '" data-action="matrix-cycle-filter" data-val="QUARTERLY">季度</button>' +
+        '<button class="segmented-item ' + (matrixCycle === 'ANNUAL' ? 'active' : '') + '" data-action="matrix-cycle-filter" data-val="ANNUAL">年度</button>' +
+      '</div>' +
+      '<span class="col-label">期次完成：<strong>' + filledPeriods + '/' + expectedPeriods + '</strong></span>' +
+    '</div>' +
     '<div class="summary-strip">' +
       '<div class="summary-tile"><span class="summary-tile-label">法人主体</span><span class="summary-tile-val">' + state.batch.orgs.length + '</span></div>' +
       '<div class="summary-tile"><span class="summary-tile-label">已终审</span><span class="summary-tile-val success">' + readyCount + '</span></div>' +
@@ -1335,7 +1480,7 @@ export function renderMatrixView(state) {
     matrix.rows.map(r => '<tr><td class="dept-head">' + esc(r.dept.name) + '</td>' +
       r.cells.map(c => {
         if (c.total === 0) return '<td><div class="matrix-tile na">—</div></td>';
-        const lbl = c.state === 'ok' ? '已齐备' : c.state === 'danger' ? '退回/异常' : '填报中';
+        const lbl = c.state === 'ok' ? '已齐备' : c.state === 'danger' ? '退回/异常' : (c.expectedPeriods > c.total ? ('期次 ' + c.filledPeriods + '/' + c.expectedPeriods) : '填报中');
         return '<td><div class="matrix-tile ' + c.state + '" data-action="jump-dept-org" data-dept="' + esc(r.dept.id) + '" data-org="' + esc(c.orgId) + '"><strong>' + c.ready + '/' + c.total + '</strong><span>' + lbl + '</span></div></td>';
       }).join('') +
     '</tr>').join('') +
@@ -1348,7 +1493,7 @@ export function renderMatrixView(state) {
  * ============================================================================ */
 export function renderReviewView(state) {
   const headerHtml = '<div class="page-header">' +
-    '<div class="page-title">数据审核台</div>' +
+    '<div class="page-title">数据审核</div>' +
     '<div class="inline-gap"><span class="cloud-tag">' + (state.ui.role === 'coordinator' ? '终审 · ESG 统筹人' : state.ui.role === 'dept_head' ? '初审 · 部门负责人' : '只读 · 填报人') + '</span></div>' +
   '</div>';
 
@@ -1356,6 +1501,7 @@ export function renderReviewView(state) {
   if (guard) return headerHtml + '<div class="page-content">' + guard + '</div>';
 
   const tab = state.ui.reviewTab || 'PENDING';
+  const reviewCycle = state.ui.reviewCycleFilter || 'ALL';
   const leafEntries = getLeafEntries(state.entries);
   if (leafEntries.length === 0) {
     return headerHtml + '<div class="page-content"><div class="empty-panel" data-testid="empty-review-init">' +
@@ -1364,9 +1510,12 @@ export function renderReviewView(state) {
       '<div class="inline-gap"><button class="btn btn-primary" data-action="go-route-tasks">前往任务填报</button></div>' +
     '</div></div>';
   }
-  const pendingList = leafEntries.filter(e => e.auditStatus === 'SUBMITTED' || e.auditStatus === 'L1_APPROVED');
-  const rejectedList = leafEntries.filter(e => e.auditStatus === 'REJECTED');
-  const approvedList = leafEntries.filter(e => e.auditStatus === 'FINAL_APPROVED');
+  const scopedEntries = reviewCycle === 'ALL'
+    ? leafEntries
+    : leafEntries.filter(e => (e.collectCycle || getEffectiveCollectCycle(state, e.dpCode)) === reviewCycle);
+  const pendingList = scopedEntries.filter(e => e.auditStatus === 'SUBMITTED' || e.auditStatus === 'L1_APPROVED');
+  const rejectedList = scopedEntries.filter(e => e.auditStatus === 'REJECTED');
+  const approvedList = scopedEntries.filter(e => e.auditStatus === 'FINAL_APPROVED');
   const shown = tab === 'PENDING' ? pendingList : tab === 'REJECTED' ? rejectedList : approvedList;
 
   return headerHtml + '<div class="page-content">' +
@@ -1376,19 +1525,25 @@ export function renderReviewView(state) {
         '<button class="segmented-item ' + (tab === 'REJECTED' ? 'active' : '') + '" data-action="review-tab" data-val="REJECTED">已退回（' + rejectedList.length + '）</button>' +
         '<button class="segmented-item ' + (tab === 'APPROVED' ? 'active' : '') + '" data-action="review-tab" data-val="APPROVED">已终审通过（' + approvedList.length + '）</button>' +
       '</div>' +
+      '<select class="select sm" style="width:116px;" data-action="review-cycle-filter">' +
+        '<option value="ALL" ' + (reviewCycle === 'ALL' ? 'selected' : '') + '>全部周期</option>' +
+        COLLECT_CYCLE_OPTIONS.map(c => '<option value="' + esc(c.value) + '" ' + (reviewCycle === c.value ? 'selected' : '') + '>' + esc(c.label) + '</option>').join('') +
+      '</select>' +
     '</div>' +
     (shown.length === 0
       ? '<div class="empty-panel"><div class="empty-title">当前审核分组下暂无数据行</div></div>'
-      : '<div class="table-wrap"><table class="cloud-table"><thead><tr><th style="min-width:200px;">指标与主体边界</th><th>责任部门</th><th>填报结果</th><th>底稿状态</th><th>审核状态</th><th style="width:180px;">审核操作</th></tr></thead><tbody>' +
+      : '<div class="table-wrap"><table class="cloud-table"><thead><tr><th style="min-width:200px;">指标与主体边界</th><th>责任部门</th><th style="width:108px;">周期与期次</th><th>填报结果</th><th>底稿状态</th><th>审核状态</th><th style="width:180px;">审核操作</th></tr></thead><tbody>' +
         shown.map(e => {
           const dp = getEffectiveDp(state, e.dpCode);
           const pkg = state.packages.find(p => p.id === e.packageId);
           const isSub = pkg && pkg.level >= 2;
+          const pStats = computeEntryPeriodStats(state, e);
           const valText = e.sheetType === 'QUANT' ? (e.stdValue !== null ? e.stdValue + ' ' + e.stdUnit : '-') : (e.naConfirmed ? '不适用：' + e.naReason : (e.qualResponse || '-'));
           return '<tr class="' + (e.auditStatus === 'REJECTED' ? 'row-rejected' : '') + '">' +
             '<td><div class="stack"><div class="inline-gap"><strong>' + esc(dp.name) + '</strong>' + priorityPill(e.priority) + (isSub ? '<span class="pill-status pill-info">二级子包</span>' : '') + '</div><span class="col-label">' + esc(e.orgName) + ' · ' + esc(e.sliceLabel) + '</span></div></td>' +
             '<td>' + esc(e.deptName) + '</td>' +
-            '<td style="max-width:260px;"><div class="stack"><span class="val-em">' + esc(valText) + '</span>' + (e.yoyAlert ? '<span class="pill-status pill-warn">较上年波动超50%</span>' : '') + '</div></td>' +
+            '<td><div class="stack" style="gap:4px;">' + cyclePill(pStats.cycle) + '<span class="col-label">' + pStats.filledCount + '/' + pStats.expectedCount + (pStats.cycle === 'MONTHLY' ? '月' : pStats.cycle === 'QUARTERLY' ? '季' : '年') + '</span></div></td>' +
+            '<td style="max-width:240px;white-space:normal;word-break:break-word;"><div class="stack"><span class="' + (e.sheetType === 'QUANT' ? 'val-em' : 'qual-preview-text') + '">' + esc(valText) + '</span>' + (e.yoyAlert ? '<span class="pill-status pill-warn">较上年波动超50%</span>' : '') + '</div></td>' +
             '<td><div class="stack">' + evidencePill(e.evidenceStatus) + '<button class="btn-link" style="text-align:left;" data-action="open-entry-evidences" data-entry="' + esc(e.id) + '">查看底稿</button></div></td>' +
             '<td><div class="stack">' + auditPill(e.auditStatus) + (e.auditStatus === 'REJECTED' && e.rejectReason ? '<span class="field-error">' + esc(e.rejectReason) + '</span>' : '') + '</div></td>' +
             '<td><div class="inline-gap" style="gap:12px;">' +
@@ -1464,6 +1619,7 @@ export function renderEvidencesView(state) {
  * ============================================================================ */
 export function renderSummaryView(state) {
   const includeDraft = state.ui.ledgerPreviewMode;
+  const periodView = state.ui.summaryPeriodView || 'ANNUAL';
   const rows = computeGroupLedger(state, includeDraft);
   const completeCount = rows.filter(r => r.calcStatus === 'COMPLETE').length;
   const pct = rows.length ? Math.round((completeCount / rows.length) * 100) : 0;
@@ -1488,24 +1644,78 @@ export function renderSummaryView(state) {
     '</div></div>';
   }
 
-  const groupedHtml = PILLAR_GROUPS.map(grp => {
-    const grpRows = rows.filter(r => r.pillar === grp.pillar);
-    if (grpRows.length === 0) return '';
-    return '<tr class="group-row-' + grp.key + '"><td colspan="6">' + grp.title + '（' + grpRows.length + ' 项）</td></tr>' +
-      grpRows.map(r => '<tr class="' + (r.missingOrgs.length > 0 || r.calcStatus === 'BLOCKED' ? 'row-rejected' : '') + '">' +
-        '<td><div class="tree-cell"><div class="tree-guide"></div><div class="stack"><strong>' + esc(r.name) + '</strong><span class="code-mono">' + esc(r.metricCode) + '</span></div></div></td>' +
-        '<td><div class="stack"><span class="code-mono">' + esc(r.formulaText) + '</span><div class="inline-gap">' + r.clauses.map(c => '<span class="cloud-tag">' + esc(c) + '</span>').join('') + '</div></div></td>' +
-        '<td><div class="stack">' + (r.value !== null ? '<div><span class="val-em" style="font-size:15px;">' + r.value + '</span><span class="val-unit">' + esc(r.stdUnit) + '</span></div>' : '<span class="pill-status pill-danger">待补底数</span>') + (r.calcStatus === 'COMPLETE' ? '<span class="pill-status pill-success">已完成</span>' : r.calcStatus === 'PARTIAL' ? '<span class="pill-status pill-warn">尚有 ' + r.pendingCount + ' 项待审</span>' : '<span class="pill-status pill-danger">计算阻塞</span>') + '</div></td>' +
-        '<td><div class="stack"><span class="col-label">2025：' + (r.history2025 || '-') + (r.history2025 ? ' ' + esc(r.stdUnit) : '') + '</span>' + (r.yoyPct !== null ? '<span class="pill-status ' + (r.yoyAlert ? 'pill-warn' : 'pill-neutral') + '">同比 ' + (r.yoyPct >= 0 ? '+' : '') + r.yoyPct + '%</span>' : '') + '</div></td>' +
-        '<td><div class="stack">' + (r.missingOrgs.length === 0 && r.missingMonths.length === 0 ? '<span class="pill-status pill-success">边界与周期完整</span>' : '') + r.missingOrgs.map(o => '<span class="pill-status pill-danger">漏报主体：' + esc(o) + '</span>').join('') + r.missingMonths.map(m => '<span class="pill-status pill-warn">漏报月份：' + esc(m) + '</span>').join('') + '</div></td>' +
-        '<td><button class="btn-link" data-action="open-trace-drawer" data-metric="' + esc(r.metricCode) + '">溯源详情</button></td>' +
-      '</tr>').join('');
-  }).join('');
+  let tableHtml = '';
+  if (periodView === 'QUARTERLY') {
+    const body = PILLAR_GROUPS.map(grp => {
+      const grpRows = rows.filter(r => r.pillar === grp.pillar);
+      if (grpRows.length === 0) return '';
+      return '<tr class="group-row-' + grp.key + '"><td colspan="8">' + grp.title + '（' + grpRows.length + ' 项）</td></tr>' +
+        grpRows.map(r => '<tr>' +
+          '<td><div class="stack"><strong>' + esc(r.name) + '</strong><span class="code-mono">' + esc(r.metricCode) + ' · ' + esc(r.stdUnit || '-') + '</span></div></td>' +
+          '<td><div class="stack" style="gap:3px;">' + cyclePill(r.collectCycle) + (r.collectCycle !== 'ANNUAL' ? '<span class="col-label">' + esc(getTimeAggLabel(r.timeAggRule)) + '</span>' : '') + '</div></td>' +
+          [0, 1, 2, 3].map(idx => {
+            const v = r.quarterValues?.[idx];
+            return '<td>' + (v !== null && v !== undefined ? '<span class="val-em">' + v + '</span>' : '<span class="col-label">—</span>') + '</td>';
+          }).join('') +
+          '<td>' + (r.value !== null ? '<span class="val-em" style="color:var(--brand);">' + r.value + '</span><span class="val-unit">' + esc(r.stdUnit) + '</span>' : '<span class="col-label">—</span>') + '</td>' +
+          '<td style="white-space:nowrap;"><button class="btn-link" data-action="open-trace-drawer" data-metric="' + esc(r.metricCode) + '">溯源详情</button></td>' +
+        '</tr>').join('');
+    }).join('');
+    tableHtml = '<div class="table-wrap"><table class="cloud-table" data-testid="summary-quarterly-table"><thead><tr>' +
+      '<th style="min-width:210px;">指标</th><th style="width:110px;">采集频率</th><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th><th>年度汇总</th><th style="width:84px;">操作</th>' +
+    '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  } else if (periodView === 'MONTHLY') {
+    const body = PILLAR_GROUPS.map(grp => {
+      const grpRows = rows.filter(r => r.pillar === grp.pillar);
+      if (grpRows.length === 0) return '';
+      return '<tr class="group-row-' + grp.key + '"><td colspan="15">' + grp.title + '（' + grpRows.length + ' 项）</td></tr>' +
+        grpRows.map(r => '<tr>' +
+          '<td class="sticky-col-left"><div class="stack"><strong>' + esc(r.name) + '</strong><span class="code-mono">' + esc(r.metricCode) + ' · ' + esc(r.stdUnit || '-') + '</span></div></td>' +
+          Array.from({ length: 12 }, (_, idx) => {
+            const v = r.monthValues?.[idx];
+            return '<td style="white-space:nowrap;">' + (v !== null && v !== undefined ? '<span class="val-em">' + v + '</span>' : '<span class="col-label">—</span>') + '</td>';
+          }).join('') +
+          '<td style="white-space:nowrap;">' + (r.value !== null ? '<span class="val-em" style="color:var(--brand);">' + r.value + '</span>' : '<span class="col-label">—</span>') + '</td>' +
+          '<td class="sticky-col-right"><button class="btn-link" data-action="open-trace-drawer" data-metric="' + esc(r.metricCode) + '">溯源详情</button></td>' +
+        '</tr>').join('');
+    }).join('');
+    tableHtml = '<div class="table-wrap sticky-lr"><table class="cloud-table single-line" data-testid="summary-monthly-table"><thead><tr>' +
+      '<th class="sticky-col-left">指标</th>' +
+      Array.from({ length: 12 }, (_, idx) => '<th style="min-width:74px;">' + (idx + 1) + '月</th>').join('') +
+      '<th style="min-width:96px;">年度汇总</th><th class="sticky-col-right">操作</th>' +
+    '</tr></thead><tbody>' + body + '</tbody></table></div>';
+  } else {
+    const groupedHtml = PILLAR_GROUPS.map(grp => {
+      const grpRows = rows.filter(r => r.pillar === grp.pillar);
+      if (grpRows.length === 0) return '';
+      return '<tr class="group-row-' + grp.key + '"><td colspan="7">' + grp.title + '（' + grpRows.length + ' 项）</td></tr>' +
+        grpRows.map(r => '<tr class="' + (r.missingOrgs.length > 0 || r.calcStatus === 'BLOCKED' ? 'row-rejected' : '') + '">' +
+          '<td><div class="tree-cell"><div class="tree-guide"></div><div class="stack"><strong>' + esc(r.name) + '</strong><span class="code-mono">' + esc(r.metricCode) + '</span></div></div></td>' +
+          '<td><div class="stack" style="gap:3px;">' + cyclePill(r.collectCycle) + (r.collectCycle !== 'ANNUAL' ? '<span class="col-label">' + esc(getTimeAggLabel(r.timeAggRule)) + '</span>' : '') + '</div></td>' +
+          '<td><div class="stack"><span class="code-mono">' + esc(r.formulaText) + '</span><div class="inline-gap">' + r.clauses.map(c => '<span class="cloud-tag">' + esc(c) + '</span>').join('') + '</div></div></td>' +
+          '<td><div class="stack">' + (r.value !== null ? '<div><span class="val-em" style="font-size:15px;">' + r.value + '</span><span class="val-unit">' + esc(r.stdUnit) + '</span></div>' : '<span class="pill-status pill-danger">待补底数</span>') + (r.calcStatus === 'COMPLETE' ? '<span class="pill-status pill-success">已完成</span>' : r.calcStatus === 'PARTIAL' ? '<span class="pill-status pill-warn">尚有 ' + r.pendingCount + ' 项待审</span>' : '<span class="pill-status pill-danger">计算阻塞</span>') + '</div></td>' +
+          '<td><div class="stack"><span class="col-label">2025：' + (r.history2025 || '-') + (r.history2025 ? ' ' + esc(r.stdUnit) : '') + '</span>' + (r.yoyPct !== null ? '<span class="pill-status ' + (r.yoyAlert ? 'pill-warn' : 'pill-neutral') + '">同比 ' + (r.yoyPct >= 0 ? '+' : '') + r.yoyPct + '%</span>' : '') + '</div></td>' +
+          '<td><div class="stack">' + (r.missingOrgs.length === 0 && r.missingMonths.length === 0 ? '<span class="pill-status pill-success">边界与期次完整</span>' : '') + r.missingOrgs.map(o => '<span class="pill-status pill-danger">漏报主体：' + esc(o) + '</span>').join('') + r.missingMonths.map(m => '<span class="pill-status pill-warn">漏报期次：' + esc(m) + '</span>').join('') + '</div></td>' +
+          '<td style="white-space:nowrap;"><button class="btn-link" data-action="open-trace-drawer" data-metric="' + esc(r.metricCode) + '">溯源详情</button></td>' +
+        '</tr>').join('');
+    }).join('');
+    tableHtml = '<div class="table-wrap"><table class="cloud-table" data-testid="summary-annual-table"><thead><tr><th style="min-width:200px;">指标</th><th style="width:106px;">采集周期</th><th style="min-width:210px;">汇总公式与准则</th><th>合并值</th><th>同比</th><th>边界与期次校验</th><th style="width:92px;white-space:nowrap;">操作</th></tr></thead><tbody>' + groupedHtml + '</tbody></table></div>';
+  }
 
   return headerHtml + '<div class="page-content">' +
     (latestSnap ? '<div class="alert-bar info"><span>已固化快照 ' + esc(latestSnap.version) + '（' + esc(latestSnap.createdAt) + '），' + latestSnap.metricCount + ' 项指标 · ' + latestSnap.evidenceCount + ' 份底稿</span></div>' : '') +
-    '<div class="toolbar"><div class="section-title">集团合并台账</div><label class="inline-gap" style="cursor:pointer;"><input type="checkbox" ' + (includeDraft ? 'checked' : '') + ' data-action="toggle-ledger-preview" /><span>含待审试算</span></label></div>' +
-    '<div class="table-wrap"><table class="cloud-table"><thead><tr><th style="min-width:210px;">指标</th><th style="min-width:230px;">汇总公式与准则</th><th>合并值</th><th>同比</th><th>边界与周期校验</th><th style="width:80px;">操作</th></tr></thead><tbody>' + groupedHtml + '</tbody></table></div>' +
+    '<div class="toolbar">' +
+      '<div class="inline-gap">' +
+        '<div class="section-title">集团合并台账</div>' +
+        '<div class="segmented">' +
+          '<button class="segmented-item ' + (periodView === 'ANNUAL' ? 'active' : '') + '" data-action="summary-period-view" data-val="ANNUAL">年度汇总</button>' +
+          '<button class="segmented-item ' + (periodView === 'QUARTERLY' ? 'active' : '') + '" data-action="summary-period-view" data-val="QUARTERLY">季度趋势</button>' +
+          '<button class="segmented-item ' + (periodView === 'MONTHLY' ? 'active' : '') + '" data-action="summary-period-view" data-val="MONTHLY">月度趋势</button>' +
+        '</div>' +
+      '</div>' +
+      '<label class="inline-gap" style="cursor:pointer;"><input type="checkbox" ' + (includeDraft ? 'checked' : '') + ' data-action="toggle-ledger-preview" /><span>含待审试算</span></label>' +
+    '</div>' +
+    tableHtml +
   '</div>';
 }
 
@@ -1527,14 +1737,9 @@ export function renderSheetGenView(state) {
   const hasAnySystem = (state.indicatorSystems || []).length > 0;
   const hasPlan = !!activePlan;
   const isGenerated = hasBaseIndicators && hasPlan && sg.status === 'READY' && (sg.rows || []).length > 0;
-  const activeStep = (!isGenerated && state.ui.sheetGenStep !== 'config')
-    ? 'config'
-    : (state.ui.sheetGenStep || (isGenerated ? 'review' : 'config'));
+  const activeStep = (!isGenerated || state.ui.sheetGenStep === 'config') ? 'config' : 'review';
 
   const est = estimateSheetGenOutput(state);
-  const pendingAiTotal = (sg.rows || []).filter(r => r.reviewStatus === 'PENDING_AI').length;
-  const exportedCount = (sg.deptSheets || []).filter(d => d.exportStatus === 'EXPORTED').length;
-  const syncedCount = (sg.deptSheets || []).filter(d => d.syncedToTask).length;
 
   const headerHtml = '<div class="page-header">' +
     '<div class="page-header-left" style="min-width:0;flex-wrap:nowrap;">' +
@@ -1547,10 +1752,9 @@ export function renderSheetGenView(state) {
             '<button class="sys-icon-btn" title="新增收资表" data-action="open-sheet-plan-modal" data-mode="add" data-testid="btn-add-sheet-plan"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
             '<button class="sys-icon-btn danger" title="删除当前收资表" data-action="open-sheet-plan-delete" data-testid="btn-delete-sheet-plan"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>' +
           '</div>' +
-          (linkedSys ? '<button class="cloud-tag" style="cursor:pointer;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;" title="关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name + '（' + activeCompanyInds.length + '项）') + '" data-action="jump-linked-system" data-sys="' + esc(linkedSys.id) + '" data-testid="badge-linked-system">关联体系：' + esc(linkedSys.period + ' - ' + linkedSys.name) + '（' + activeCompanyInds.length + '）</button>' : '') +
           (!aiAvailable ? '<span class="pill-status pill-neutral">规则</span>' : '') +
-          (isGenerated ? '<button class="btn btn-sm" style="flex-shrink:0;" data-action="open-sheet-versions">' + esc(sg.version) + '</button>' : '')
-        : '<span class="page-title">AI 收资表生成</span>') +
+          ''
+        : '<span class="page-title">ESG收资表</span>') +
     '</div>' +
   '</div>';
 
@@ -1561,7 +1765,7 @@ export function renderSheetGenView(state) {
       '<div class="empty-panel" data-testid="empty-sheetgen-no-indicators">' +
         '<div class="empty-graphic"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div>' +
         '<div class="empty-title">请先建立企业 ESG 指标体系，再生成分部门收资表</div>' +
-        '<div class="inline-gap"><button class="btn btn-primary" data-action="go-route-indicators">前往 ESG 指标体系管理</button></div>' +
+        '<div class="inline-gap"><button class="btn btn-primary" data-action="go-route-indicators">前往 ESG 指标管理</button></div>' +
       '</div>' +
     '</div>';
   }
@@ -1582,7 +1786,7 @@ export function renderSheetGenView(state) {
         '<div class="empty-graphic"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div>' +
         '<div class="empty-title">所关联指标体系「' + esc(linkedSys ? linkedSys.period + ' - ' + linkedSys.name : '') + '」尚未配置指标</div>' +
         '<div class="inline-gap">' +
-          '<button class="btn btn-primary" data-action="jump-linked-system" data-sys="' + esc(linkedSys?.id || '') + '">前往 ESG 指标体系管理</button>' +
+          '<button class="btn btn-primary" data-action="jump-linked-system" data-sys="' + esc(linkedSys?.id || '') + '">前往 ESG 指标管理</button>' +
           '<button class="btn" data-action="open-sheet-plan-modal" data-mode="edit">切换关联指标体系</button>' +
         '</div>' +
       '</div>' +
@@ -1593,27 +1797,7 @@ export function renderSheetGenView(state) {
     ? '<div class="alert-bar warn" data-testid="banner-ai-degraded"><span>AI 服务超时，已降级为标准规则生成。</span><button class="btn btn-sm" data-action="retry-normal">重试</button></div>'
     : '';
 
-  const stepperHtml = '<div class="sg-stepper" data-testid="sg-stepper">' +
-    '<button class="sg-step ' + (activeStep === 'config' ? 'active' : (isGenerated ? 'done' : '')) + '" data-action="sg-switch-step" data-val="config">' +
-      '<span class="sg-step-num">1</span>' +
-      '<strong>数据源与规则</strong>' +
-      '<span class="sg-step-meta">' + state.batch.selectedFrameworks.length + ' 准则 · ' + cfg.selectedOrgIds.length + ' 主体</span>' +
-    '</button>' +
-    '<button class="sg-step ' + (activeStep === 'review' ? 'active' : '') + ' ' + (!isGenerated ? 'disabled' : '') + '" data-action="sg-switch-step" data-val="review">' +
-      '<span class="sg-step-num">2</span>' +
-      '<strong>双 Sheet 预览与调整</strong>' +
-      (isGenerated
-        ? '<span class="sg-step-meta">' + sg.deptSheets.length + ' 部门 · ' + sg.rows.length + ' 项</span>'
-        : '') +
-    '</button>' +
-    '<button class="sg-step ' + (activeStep === 'deliver' ? 'active' : '') + ' ' + (!isGenerated ? 'disabled' : '') + '" data-action="sg-switch-step" data-val="deliver">' +
-      '<span class="sg-step-num">3</span>' +
-      '<strong>交付与同步</strong>' +
-      (isGenerated ? '<span class="sg-step-meta">导出 ' + exportedCount + '/' + sg.deptSheets.length + ' · 同步 ' + syncedCount + '/' + sg.deptSheets.length + '</span>' : '') +
-    '</button>' +
-  '</div>';
-
-  // ==================== STEP 1: 半白盒极简确认页（一屏 4 行摘要 + 按需抽屉微调） ====================
+  // ==================== 配置态：一屏 4 行数据源确认 + 立即生成 ====================
   if (activeStep === 'config') {
     const activeDps = activeCompanyInds.map(c => getEffectiveDp(state, c));
     const sysQuantCnt = activeDps.filter(d => d.sheetType === 'QUANT').length;
@@ -1632,6 +1816,9 @@ export function renderSheetGenView(state) {
         ? '扩展核心必披'
         : '全量 513 命中';
     const splitLabel = cfg.splitStrategy === 'BY_DEPT_ORG' ? '按部门 × 主体分表' : '按部门分表';
+    const boundResearchId = activePlan?.researchProjectId || linkedSys?.researchProjectId || '';
+    const boundResearch = boundResearchId ? UPSTREAM_RESEARCH_PROJECTS.find(p => p.id === boundResearchId) : null;
+    const isInheritedResearch = !activePlan?.researchProjectId && !!linkedSys?.researchProjectId;
 
     const step1Html = '<div class="sg-brief-shell" data-testid="sg-step-config">' +
       '<div class="sg-source-list">' +
@@ -1665,12 +1852,13 @@ export function renderSheetGenView(state) {
             '<div class="sg-source-info">' +
               '<div class="inline-gap" style="gap:8px;">' +
                 '<strong>阶段一访谈信息融合</strong>' +
+                (boundResearch ? '<span class="cloud-tag">' + esc(boundResearch.name) + (isInheritedResearch ? ' · 继承自指标体系' : '') + '</span>' : '<span class="cloud-tag">未关联访谈项目</span>') +
                 (aiAvailable && cfg.enableInterviewFusion
                   ? '<span class="pill-status pill-ai">已启用 · ' + enabledInsights.length + ' 条洞察</span>'
                   : '<span class="pill-status pill-neutral">' + (!aiAvailable ? '无 AI 已跳过' : '已关闭') + '</span>') +
               '</div>' +
               '<div class="sg-source-summary">' +
-                '口头核实 ' + insByCat.FACT_VERIFY + ' · 亮点增补 ' + insByCat.HIGHLIGHT_ADD + ' · 待补 TODO ' + insByCat.TODO_MERGE + ' · 预判不适用 ' + insByCat.NA_PREJUDGE +
+                '口头核实 ' + insByCat.FACT_VERIFY + ' · 亮点增补 ' + insByCat.HIGHLIGHT_ADD + ' · 访谈待补 ' + insByCat.TODO_MERGE + ' · 预判不适用 ' + insByCat.NA_PREJUDGE +
                 ' · 关联文件 ' + (cfg.uploadedFiles || []).length + ' 份' +
               '</div>' +
             '</div>' +
@@ -1740,11 +1928,10 @@ export function renderSheetGenView(state) {
       '</div>' +
     '</div>';
 
-    return headerHtml + '<div class="page-content">' + degradedBanner + stepperHtml + step1Html + '</div>';
+    return headerHtml + '<div class="page-content">' + degradedBanner + step1Html + '</div>';
   }
 
-  // ==================== STEP 2: 分部门双 Sheet 审校 ====================
-  if (activeStep === 'review') {
+  // ==================== 工作台态：分部门双 Sheet 审校 + 导出/回传/同步闭环 ====================
     const activeSheetKey = state.ui.sheetGenSheetKey && sg.deptSheets.some(d => d.sheetKey === state.ui.sheetGenSheetKey)
       ? state.ui.sheetGenSheetKey
       : (sg.deptSheets[0]?.sheetKey || null);
@@ -1771,29 +1958,32 @@ export function renderSheetGenView(state) {
     });
 
     const expandedDiffs = state.ui.expandedSheetDiffs || [];
-    const pendingInDept = deptAllRows.filter(r => r.reviewStatus === 'PENDING_AI').length;
+    const activePkg = activeDeptSheet
+      ? state.packages.find(p => p.level === 1 && (p.packageKey === activeDeptSheet.sheetKey || p.deptId === activeDeptSheet.deptId))
+      : null;
 
     const step2Html = '<div class="sg-review-layout" data-testid="sg-step-review">' +
       '<div class="sg-dept-rail">' +
         '<div class="sg-rail-head">' +
           '<strong>部门（' + sg.deptSheets.length + '）</strong>' +
-          '<button class="btn-link" style="font-size:12px;" data-action="sg-switch-step" data-val="config">改配置</button>' +
+          '<button class="sys-icon-btn" style="width:24px;height:24px;" title="新增部门" data-action="open-sg-dept-modal" data-mode="add" data-testid="btn-sg-dept-add"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>' +
         '</div>' +
         '<div class="sg-rail-list">' +
           sg.deptSheets.map(ds => {
             const isSel = ds.sheetKey === activeSheetKey;
-            return '<button class="sg-dept-card ' + (isSel ? 'active' : '') + '" data-action="preview-dept-sheet" data-sheet-key="' + esc(ds.sheetKey) + '" data-dept="' + esc(ds.deptId) + '">' +
+            return '<div class="sg-dept-card ' + (isSel ? 'active' : '') + '" role="button" tabindex="0" data-action="preview-dept-sheet" data-sheet-key="' + esc(ds.sheetKey) + '" data-dept="' + esc(ds.deptId) + '">' +
               '<div class="sg-dept-card-top">' +
-                '<strong>' + esc(ds.deptName) + '</strong>' +
-                (ds.syncedToTask
-                  ? '<span class="pill-status pill-success" style="height:18px;font-size:11px;padding:0 6px;">已同步</span>'
-                  : (ds.aiFusedCount > 0 ? '<span class="pill-status pill-ai" style="height:18px;font-size:11px;padding:0 6px;">AI 定制 ' + ds.aiFusedCount + '</span>' : '')) +
+                '<strong class="cell-ellipsis" style="max-width:138px;" title="' + esc(ds.deptName) + '">' + esc(ds.deptName) + '</strong>' +
+                '<div class="sg-dept-ops">' +
+                  '<button class="sg-dept-op-btn" title="编辑部门" data-action="open-sg-dept-modal" data-mode="edit" data-sheet-key="' + esc(ds.sheetKey) + '" data-testid="btn-sg-dept-edit-' + esc(ds.sheetKey) + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>' +
+                  '<button class="sg-dept-op-btn danger" title="删除部门" data-action="open-sg-dept-delete" data-sheet-key="' + esc(ds.sheetKey) + '" data-testid="btn-sg-dept-del-' + esc(ds.sheetKey) + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>' +
+                '</div>' +
               '</div>' +
               '<div class="sg-dept-card-meta">' +
                 '<span>定量 ' + ds.quantCount + ' · 定性 ' + ds.qualCount + '</span>' +
                 '<span>' + esc(ds.owner) + '</span>' +
               '</div>' +
-            '</button>';
+            '</div>';
           }).join('') +
         '</div>' +
       '</div>' +
@@ -1807,7 +1997,7 @@ export function renderSheetGenView(state) {
           '<div class="inline-gap">' +
             '<button class="btn btn-sm" data-action="open-sheet-row-add" data-sheet-key="' + esc(activeSheetKey) + '">+ 新增</button>' +
             '<button class="btn btn-sm" data-action="export-single-sheet" data-ds="' + esc(activeDeptSheet?.id || '') + '" data-testid="btn-export-single-xlsx">导出 Excel</button>' +
-            '<button class="btn btn-primary btn-sm" data-action="sync-single-sheet-task" data-ds="' + esc(activeDeptSheet?.id || '') + '">同步任务</button>' +
+            '<button class="btn btn-sm" data-action="open-excel-import" data-pkg="' + esc(activePkg?.id || state.packages[0]?.id || '') + '" data-testid="btn-import-single-xlsx">导入回传</button>' +
           '</div>' +
         '</div>' +
 
@@ -1852,7 +2042,7 @@ export function renderSheetGenView(state) {
                 : '';
 
               const sourceCell = '<div class="stack" style="gap:4px;">' +
-                '<div class="inline-gap" style="gap:4px;flex-wrap:wrap;">' + priorityPill(r.priority) + '</div>' +
+                (priorityPill(r.priority) ? '<div class="inline-gap" style="gap:4px;flex-wrap:wrap;">' + priorityPill(r.priority) + '</div>' : '') +
                 '<span class="code-mono" style="font-size:10.5px;line-height:1.35;word-break:break-all;">' + esc(r.sourceRefs) + '</span>' +
               '</div>';
 
@@ -1899,65 +2089,5 @@ export function renderSheetGenView(state) {
       '</div>' +
     '</div>';
 
-    return headerHtml + '<div class="page-content">' + degradedBanner + stepperHtml + step2Html + '</div>';
-  }
-
-  // ==================== STEP 3: 交付与同步 ====================
-  const step3Html = '<div class="stack" style="gap:16px;" data-testid="sg-step-deliver">' +
-    '<div class="panel-card">' +
-      '<div class="panel-head">' +
-        '<strong>分部门收资表（' + sg.deptSheets.length + '）</strong>' +
-        '<div class="inline-gap">' +
-          '<button class="btn btn-sm" data-action="export-all-sheets-zip" data-testid="btn-export-all-zip">导出全部 (.zip)</button>' +
-          '<button class="btn btn-primary btn-sm" data-action="sync-all-sheets-to-tasks" data-testid="btn-sync-all-tasks">全部同步任务</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="table-wrap" style="border:none;border-radius:0;"><table class="cloud-table"><thead><tr>' +
-        '<th>部门与文件</th><th>负责人</th><th>构成</th><th>AI 融合</th><th>分发 / 回传</th><th>在线任务</th><th style="width:240px;">操作</th>' +
-      '</tr></thead><tbody>' +
-      sg.deptSheets.map(ds => {
-        const pkg = state.packages.find(p => p.level === 1 && (p.packageKey === ds.sheetKey || p.deptId === ds.deptId));
-        const retBadge = ds.returnStatus === 'RETURNED'
-          ? '<span class="pill-status pill-success">已回传</span>'
-          : ds.returnStatus === 'PARTIAL_RETURNED'
-            ? '<span class="pill-status pill-warn">部分回传</span>'
-            : '<span class="pill-status pill-neutral">待回传</span>';
-        return '<tr>' +
-          '<td><div class="stack" style="gap:2px;"><strong>' + esc(ds.deptName) + '</strong><span class="code-mono">' + esc(ds.fileName) + '</span></div></td>' +
-          '<td>' + esc(ds.owner) + '</td>' +
-          '<td><span class="cloud-tag">定量 ' + ds.quantCount + ' · 定性 ' + ds.qualCount + '</span></td>' +
-          '<td>' + (ds.aiFusedCount > 0 ? '<span class="pill-status pill-ai">' + ds.aiFusedCount + ' 项</span>' : '<span class="col-label">-</span>') + '</td>' +
-          '<td><div class="inline-gap" style="gap:6px;">' + (ds.exportStatus === 'EXPORTED' ? '<span class="pill-status pill-info">已导出</span>' : '<span class="pill-status pill-neutral">未导出</span>') + retBadge + '</div></td>' +
-          '<td>' + (ds.syncedToTask ? '<span class="pill-status pill-success">已同步</span>' : '<span class="pill-status pill-neutral">未同步</span>') + '</td>' +
-          '<td><div class="inline-gap" style="gap:10px;white-space:nowrap;">' +
-            '<button class="btn-link" data-action="preview-dept-sheet-goto" data-sheet-key="' + esc(ds.sheetKey) + '">审校</button>' +
-            '<button class="btn-link" data-action="export-single-sheet" data-ds="' + esc(ds.id) + '">导出</button>' +
-            '<button class="btn-link" data-action="open-excel-import" data-pkg="' + esc(pkg?.id || state.packages[0]?.id || '') + '">回传</button>' +
-            (!ds.syncedToTask
-              ? '<button class="btn-link" data-action="sync-single-sheet-task" data-ds="' + esc(ds.id) + '">同步</button>'
-              : '<button class="btn-link" data-action="enter-fill-pkg" data-pkg="' + esc(pkg?.id || '') + '">进任务</button>') +
-          '</div></td>' +
-        '</tr>';
-      }).join('') +
-      '</tbody></table></div>' +
-    '</div>' +
-
-    '<div class="panel-card">' +
-      '<div class="panel-head"><strong>版本记录</strong></div>' +
-      '<div class="panel-body stack" style="gap:8px;">' +
-        (sg.versionHistory || []).map((v, idx) => '<div class="sg-ver-item">' +
-          '<div class="inline-gap" style="justify-content:space-between;">' +
-            '<div class="inline-gap">' +
-              '<strong>' + esc(v.version) + '</strong>' +
-              (idx === 0 ? '<span class="pill-status pill-success">当前</span>' : '') +
-              '<span class="col-label">' + esc(v.generatedAt) + '</span>' +
-            '</div>' +
-            '<span class="col-label">' + v.stats.sheetCount + ' 份 · ' + v.stats.totalRows + ' 项（+' + v.diff.addedCount + ' / -' + v.diff.removedCount + '）</span>' +
-          '</div>' +
-        '</div>').join('') +
-      '</div>' +
-    '</div>' +
-  '</div>';
-
-  return headerHtml + '<div class="page-content">' + degradedBanner + stepperHtml + step3Html + '</div>';
+    return headerHtml + '<div class="page-content">' + degradedBanner + step2Html + '</div>';
 }

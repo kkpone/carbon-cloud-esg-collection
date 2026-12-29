@@ -1,5 +1,5 @@
-import { FRAMEWORKS, FRAMEWORK_GROUPS, MASTER_DATAPOINTS, AGG_RULE_OPTIONS, STANDARD_CATALOG, RATING_SYSTEMS, INDUSTRY_CATALOG, BOSS_INDICATOR_ENUMS, UPSTREAM_RESEARCH_PROJECTS, UPSTREAM_MATERIALITY_ANALYSES, dpMatchesFrameworkCode, dpMatchesIndustryCode } from './data.js';
-import { getMasterDp, getEffectiveDp, getEffectiveAggRule, computeGroupLedger, getLeafEntries, computeDispatchPreview, buildTaskVarContext, getDefaultCustomFormula, evaluateCustomFormula } from './engine.js';
+import { FRAMEWORKS, FRAMEWORK_GROUPS, MASTER_DATAPOINTS, AGG_RULE_OPTIONS, COLLECT_CYCLE_OPTIONS, TIME_AGG_OPTIONS, STANDARD_CATALOG, RATING_SYSTEMS, INDUSTRY_CATALOG, BOSS_INDICATOR_ENUMS, UPSTREAM_RESEARCH_PROJECTS, UPSTREAM_MATERIALITY_ANALYSES, dpMatchesFrameworkCode, dpMatchesIndustryCode } from './data.js';
+import { getMasterDp, getEffectiveDp, getEffectiveAggRule, getEffectiveCollectCycle, getEffectiveTimeAggRule, getCycleLabel, getTimeAggLabel, computeEntryPeriodStats, computeGroupLedger, getLeafEntries, computeDispatchPreview, buildTaskVarContext, getDefaultCustomFormula, evaluateCustomFormula } from './engine.js';
 import { MATERIALITY_TOPIC_META, CORE_ESSENTIAL_CODES, ensureSheetGenInitialized, getSheetGenLinkedSystemInfo } from './sheetgen_engine.js';
 import { esc } from './views.js';
 
@@ -40,8 +40,11 @@ export function renderActiveDialog(state) {
     case 'demo_settings': return renderDemoSettingsModal(state);
     case 'add_source': return renderAddSourceModal(state);
     case 'indicator_edit': return renderIndicatorEditDrawer(state, modal.dpCode);
+    case 'catalog_indicator_detail': return renderCatalogIndicatorDetailDrawer(state, modal.dpCode);
     case 'sheet_row_edit': return renderSheetRowEditDrawer(state, modal.rowId);
     case 'sheet_row_add': return renderSheetRowAddModal(state, modal.sheetKey);
+    case 'sg_dept_modal': return renderSgDeptModal(state, modal.mode, modal.sheetKey);
+    case 'sg_dept_delete': return renderSgDeptDeleteModal(state, modal.sheetKey);
     case 'sheet_insight_add': return renderSheetInsightAddModal(state);
     case 'sheet_qa_drawer': return renderSheetQaDrawer(state);
     case 'sheet_versions': return renderSheetVersionsDrawer(state);
@@ -62,6 +65,8 @@ function renderDispatchEditorModal(state, dpCode) {
   const depts = state.batch.departments;
   const orgs = [...state.batch.orgs, { id: 'ORG-ALL', name: '全集团统筹' }];
   const currentRule = getEffectiveAggRule(state, dpCode);
+  const currentCycle = getEffectiveCollectCycle(state, dpCode);
+  const currentTimeAgg = getEffectiveTimeAggRule(state, dpCode);
   const ruleOptions = AGG_RULE_OPTIONS[dp.sheetType] || AGG_RULE_OPTIONS.QUANT;
   const isWeighted = currentRule === 'WEIGHTED_AVG';
   const isManual = currentRule === 'MANUAL_LOCK';
@@ -89,6 +94,20 @@ function renderDispatchEditorModal(state, dpCode) {
           '</div>' +
           '<div class="panel-body stack" style="gap:10px;">' +
             '<div class="form-grid">' +
+              '<div class="form-item">' +
+                '<label class="form-label required">填报周期</label>' +
+                '<select class="select" id="collect-cycle-select" data-action="change-collect-cycle" data-dp="' + esc(dpCode) + '">' +
+                  COLLECT_CYCLE_OPTIONS.map(opt => '<option value="' + esc(opt.value) + '" ' + (opt.value === currentCycle ? 'selected' : '') + '>' + esc(opt.label) + '</option>').join('') +
+                '</select>' +
+              '</div>' +
+              (currentCycle !== 'ANNUAL' && dp.sheetType === 'QUANT'
+                ? '<div class="form-item">' +
+                    '<label class="form-label required">时间维年度汇总方式</label>' +
+                    '<select class="select" id="time-agg-select" data-action="change-time-agg" data-dp="' + esc(dpCode) + '">' +
+                      TIME_AGG_OPTIONS.map(opt => '<option value="' + esc(opt.value) + '" ' + (opt.value === currentTimeAgg ? 'selected' : '') + '>' + esc(opt.label) + '</option>').join('') +
+                    '</select>' +
+                  '</div>'
+                : '<div class="form-item"><label class="form-label">时间维汇总</label><input class="input" value="年度单期直报" disabled /></div>') +
               '<div class="form-item">' +
                 '<label class="form-label required">多部门 / 多主体汇总方式</label>' +
                 '<select class="select" id="agg-rule-select" data-action="change-agg-rule" data-dp="' + esc(dpCode) + '">' +
@@ -204,13 +223,14 @@ function renderPublishConfirmDrawer(state) {
           '</div>' +
         '</div>' +
         '<div class="table-wrap"><table class="cloud-table"><thead><tr>' +
-          '<th>任务包名称</th><th>负责人</th><th>截止日期</th><th>定量 / 定性</th><th>变更状态</th>' +
+          '<th>任务包名称</th><th>负责人</th><th>截止日期</th><th>定量 / 定性</th><th>采集频率分布</th><th>变更状态</th>' +
         '</tr></thead><tbody>' +
         preview.previewPackages.map(pkg => '<tr>' +
           '<td><strong>' + esc(pkg.name) + '</strong></td>' +
           '<td>' + esc(pkg.assignee) + '</td>' +
           '<td><span class="code-mono">' + esc(pkg.deadline) + '</span></td>' +
           '<td>' + pkg.quantCount + ' / ' + pkg.qualCount + '</td>' +
+          '<td><span class="col-label">' + [pkg.monthlyCount > 0 ? '月度 ' + pkg.monthlyCount : '', pkg.quarterlyCount > 0 ? '季度 ' + pkg.quarterlyCount : '', pkg.annualCount > 0 ? '年度 ' + pkg.annualCount : ''].filter(Boolean).join(' · ') + '</span></td>' +
           '<td>' + (!pkg.existingPkgId ? '<span class="pill-status pill-info">新建任务包</span>' : (pkg.newCount > 0 ? '<span class="pill-status pill-warn">增量 +' + pkg.newCount + ' 行</span>' : '<span class="pill-status pill-success">无变更</span>')) + '</td>' +
         '</tr>').join('') +
         '</tbody></table></div>' +
@@ -233,12 +253,8 @@ function buildBossIndicatorFormBody(draft, opts = {}) {
       l2List.push({ id: d.level2Id, name: d.level2, pillar: d.pillar });
     }
   }
-  const isNumber = Number(draft.indicatorType) === 2;
-  const isPercent = isNumber && Number(draft.unitType) === 3;
-  const isAutoFormula = isNumber && Number(draft.fillWay) === 1;
+  const isQuant = Number(draft.indicatorNature) !== 2;
   const selectedFrames = new Set(draft.standardCodes || []);
-  const currentSheet = Number(draft.indicatorNature) === 2 ? 'QUAL' : 'QUANT';
-  const aggRuleOptions = AGG_RULE_OPTIONS[currentSheet] || AGG_RULE_OPTIONS.QUANT;
 
   return '<div class="panel-card">' +
     '<div class="panel-head"><strong>标准属性与分类挂载</strong></div>' +
@@ -282,6 +298,12 @@ function buildBossIndicatorFormBody(draft, opts = {}) {
             BOSS_INDICATOR_ENUMS.indicatorNatures.map(x => '<option value="' + x.value + '" ' + (Number(draft.indicatorNature) === x.value ? 'selected' : '') + '>' + esc(x.label) + '</option>').join('') +
           '</select>' +
         '</div>' +
+        (isQuant ? (
+          '<div class="form-item">' +
+            '<label class="form-label">计量单位</label>' +
+            '<input class="input" id="' + idPrefix + '-unit" value="' + esc(draft.stdUnit || '') + '" placeholder="如 万kWh / 吨 / % / 万元" />' +
+          '</div>'
+        ) : '') +
         '<div class="form-item">' +
           '<label class="form-label">指标类型</label>' +
           '<select class="select" id="' + idPrefix + '-indicatorCategory">' +
@@ -323,65 +345,6 @@ function buildBossIndicatorFormBody(draft, opts = {}) {
         '<div class="form-item full">' +
           '<label class="form-label">对应条款编号（逗号分隔）</label>' +
           '<input class="input" id="' + idPrefix + '-clauses" value="' + esc((draft.clauses || []).join(', ')) + '" placeholder="例如：A股 第24条, GRI 303-3" />' +
-        '</div>' +
-      '</div>' +
-    '</div>' +
-  '</div>' +
-  '<div class="panel-card">' +
-    '<div class="panel-head"><strong>采集形态与汇总规则</strong></div>' +
-    '<div class="panel-body">' +
-      '<div class="form-grid">' +
-        '<div class="form-item">' +
-          '<label class="form-label required">采集形态</label>' +
-          '<select class="select" id="' + idPrefix + '-indicatorType" data-action="boss-ind-field" data-field="indicatorType">' +
-            BOSS_INDICATOR_ENUMS.indicatorTypes.map(x => '<option value="' + x.value + '" ' + (Number(draft.indicatorType) === x.value ? 'selected' : '') + '>' + esc(x.label) + '</option>').join('') +
-          '</select>' +
-        '</div>' +
-        (isNumber ? (
-          '<div class="form-item">' +
-            '<label class="form-label required">默认单位类型</label>' +
-            '<select class="select" id="' + idPrefix + '-unitType" data-action="boss-ind-field" data-field="unitType">' +
-              BOSS_INDICATOR_ENUMS.unitTypes.map(x => '<option value="' + x.value + '" ' + (Number(draft.unitType) === x.value ? 'selected' : '') + '>' + esc(x.label) + '</option>').join('') +
-            '</select>' +
-          '</div>' +
-          '<div class="form-item">' +
-            '<label class="form-label required">计量单位</label>' +
-            '<input class="input" id="' + idPrefix + '-unit" value="' + esc(isPercent ? '%' : (draft.stdUnit || '')) + '" ' + (isPercent ? 'disabled' : '') + ' placeholder="如 万kWh / 吨 / 万元" />' +
-          '</div>' +
-          '<div class="form-item">' +
-            '<label class="form-label required">默认填报方式</label>' +
-            '<select class="select" id="' + idPrefix + '-fillWay" data-action="boss-ind-field" data-field="fillWay">' +
-              BOSS_INDICATOR_ENUMS.fillWays.map(x => '<option value="' + x.value + '" ' + (Number(draft.fillWay) === x.value ? 'selected' : '') + '>' + esc(x.label) + '</option>').join('') +
-            '</select>' +
-          '</div>' +
-          '<div class="form-item">' +
-            '<label class="form-label required">默认年度汇总</label>' +
-            '<select class="select" id="' + idPrefix + '-yearSummary" ' + (isPercent ? 'disabled' : '') + '>' +
-              BOSS_INDICATOR_ENUMS.yearSummaries.map(x => '<option value="' + x.value + '" ' + (Number(isPercent ? 2 : draft.yearSummary) === x.value ? 'selected' : '') + '>' + esc(x.label) + '</option>').join('') +
-            '</select>' +
-          '</div>' +
-          '<div class="form-item">' +
-            '<label class="form-label required">默认子公司汇总</label>' +
-            '<select class="select" id="' + idPrefix + '-subCompanySummary" ' + (isPercent ? 'disabled' : '') + '>' +
-              BOSS_INDICATOR_ENUMS.subCompanySummaries.map(x => '<option value="' + x.value + '" ' + (Number(isPercent ? 1 : draft.subCompanySummary) === x.value ? 'selected' : '') + '>' + esc(x.label) + '</option>').join('') +
-            '</select>' +
-          '</div>' +
-          (isAutoFormula ? (
-            '<div class="form-item full">' +
-              '<label class="form-label required">自动计算公式</label>' +
-              '<input class="input code-mono" id="' + idPrefix + '-formula" value="' + esc(draft.formula || '') + '" placeholder="例如：可再生能源用电量 ÷ 总用电量 × 100%" />' +
-            '</div>'
-          ) : '')
-        ) : '') +
-        '<div class="form-item">' +
-          '<label class="form-label required">多部门拆单汇总规则</label>' +
-          '<select class="select" id="' + idPrefix + '-aggRule">' +
-            aggRuleOptions.map(opt => '<option value="' + esc(opt.value) + '" ' + (opt.value === draft.aggRule ? 'selected' : '') + '>' + esc(opt.label) + '</option>').join('') +
-          '</select>' +
-        '</div>' +
-        '<div class="form-item">' +
-          '<label class="form-label">企业覆盖默认规则</label>' +
-          '<label class="catalog-check-toggle" style="height:38px;"><input type="checkbox" id="' + idPrefix + '-allowOverride" ' + (draft.allowEnterpriseOverride !== false ? 'checked' : '') + ' /><span>下发时允许覆盖默认规则</span></label>' +
         '</div>' +
       '</div>' +
     '</div>' +
@@ -707,7 +670,9 @@ function renderUrgeModal(state, pkgId) {
           : it.auditStatus === 'UNFILLED'
             ? '待填报数值及底稿'
             : '待审核/补传底稿';
-      lines.push('  ' + (idx + 1) + '. [' + it.priority + '] ' + dp.name + '（' + it.orgName + '）：' + issue);
+      const pStats = computeEntryPeriodStats(state, it);
+      const cycleTag = pStats.cycle !== 'ANNUAL' ? ('（' + getCycleLabel(pStats.cycle) + ' ' + pStats.filledCount + '/' + pStats.expectedCount + '期）') : '';
+      lines.push('  ' + (idx + 1) + '. ' + dp.name + '（' + it.orgName + '）' + cycleTag + '：' + issue);
     });
   }
   const baseText = lines.length > 0
@@ -1059,26 +1024,31 @@ function renderTraceDrawer(state, metricCode) {
             <div class="inline-gap">
               <span class="val-em" style="font-size:22px;">${row.value !== null ? row.value : '待补齐'}</span>
               <span class="val-unit">${row.value !== null ? esc(row.stdUnit) : ''}</span>
+              <span class="pill-status pill-info">${esc(getCycleLabel(row.collectCycle))}${row.collectCycle !== 'ANNUAL' ? ' · ' + esc(getTimeAggLabel(row.timeAggRule)) : ''}</span>
               ${row.clauses.map(c => '<span class="cloud-tag">' + esc(c) + '</span>').join('')}
             </div>
           </div>
 
           <div class="trace-block">
-            <div style="margin-bottom:8px;"><strong>DAG 核算公式轨迹</strong></div>
-            <div class="trace-formula">${esc(row.formulaText)}\n${row.traceLines.map(l => '  • ' + esc(l)).join('\n')}</div>
+            <div style="margin-bottom:8px;"><strong>两阶段汇总与 DAG 核算轨迹</strong></div>
+            <div class="trace-formula">阶段一（时间维）：${esc(getCycleLabel(row.collectCycle))}${row.collectCycle !== 'ANNUAL' ? ' → 按「' + esc(getTimeAggLabel(row.timeAggRule)) + '」汇总至年度' : '（年度单期直报）'}\n阶段二（组织维）：${esc(row.formulaText)}\n${row.traceLines.map(l => '  • ' + esc(l)).join('\n')}</div>
           </div>
+
+          ${row.quarterValues && row.quarterValues.some(v => v !== null) ? `<div class="trace-block"><div style="margin-bottom:8px;"><strong>季度合并趋势</strong></div><div class="table-wrap"><table class="cloud-table"><thead><tr><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th><th>年度汇总</th></tr></thead><tbody><tr>${[0, 1, 2, 3].map(i => '<td>' + (row.quarterValues[i] !== null ? '<span class="val-em">' + row.quarterValues[i] + '</span>' : '—') + '</td>').join('')}<td><span class="val-em" style="color:var(--brand);">${row.value !== null ? row.value : '—'}</span> <span class="val-unit">${esc(row.stdUnit)}</span></td></tr></tbody></table></div></div>` : ''}
 
           <div class="trace-block">
             <div style="margin-bottom:8px;"><strong>底层主体 / 部门填报明细（共 ${row.contribEntries.length} 条）</strong></div>
             <div class="table-wrap">
               <table class="cloud-table">
-                <thead><tr><th>主体 / 部门</th><th>原值</th><th>标准值</th><th>审核态</th><th>底稿原件</th></tr></thead>
+                <thead><tr><th>主体 / 部门</th><th>周期与期次</th><th>原值</th><th>标准值</th><th>审核态</th><th>底稿原件</th></tr></thead>
                 <tbody>
                   ${row.contribEntries.map(e => {
                     const ev = state.evidences.find(x => x.entryIds.includes(e.id));
+                    const ps = computeEntryPeriodStats(state, e);
                     return `
                       <tr>
                         <td>${esc(e.orgName)} · ${esc(e.deptName)}</td>
+                        <td><span class="col-label">${esc(getCycleLabel(ps.cycle))} · ${ps.filledCount}/${ps.expectedCount}期</span></td>
                         <td>${e.rawValue ? esc(e.rawValue + ' ' + e.rawUnit) : '-'}</td>
                         <td>${e.stdValue !== null ? '<span class="val-em">' + e.stdValue + '</span><span class="val-unit">' + esc(e.stdUnit) + '</span>' : '-'}</td>
                         <td>${statusPill(e.auditStatus)}</td>
@@ -1238,7 +1208,7 @@ function renderIndicatorEditDrawer(state, dpCode) {
         '<div class="panel-card">' +
           '<div class="panel-head">' +
             '<strong>关联下发概况</strong>' +
-            '<button class="btn-link" data-action="jump-dispatch-from-indicator" data-dp="' + esc(dpCode) + '">前往「任务下发与拆单」配置 →</button>' +
+            '<button class="btn-link" data-action="jump-dispatch-from-indicator" data-dp="' + esc(dpCode) + '">前往「任务下发」配置 →</button>' +
           '</div>' +
           '<div class="panel-body">' +
             '<div class="inline-gap">' +
@@ -1253,6 +1223,102 @@ function renderIndicatorEditDrawer(state, dpCode) {
         (state.indicatorOverrides?.[dpCode] ? '<button class="btn" data-action="reset-indicator-edit" data-dp="' + esc(dpCode) + '">恢复字典默认</button>' : '') +
         '<button class="btn" data-action="close-modal">取消</button>' +
         '<button class="btn btn-primary" data-action="save-indicator-edit" data-dp="' + esc(dpCode) + '">保存修改</button>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderCatalogIndicatorDetailDrawer(state, dpCode) {
+  const dp = getMasterDp(dpCode);
+  if (!dp) return '';
+  const dimCode = dp.esgDimension ?? (dp.pillar === 'S' ? 2 : dp.pillar === 'G' ? 3 : 1);
+  const dimLabel = (BOSS_INDICATOR_ENUMS.esgDimensions.find(x => x.value === dimCode) || {}).label || dp.level1 || '—';
+  const natureCode = dp.indicatorNature ?? (dp.sheetType === 'QUAL' ? 2 : 1);
+  const natureLabel = (BOSS_INDICATOR_ENUMS.indicatorNatures.find(x => x.value === natureCode) || {}).label || (dp.sheetType === 'QUAL' ? '定性' : '定量');
+  const categoryLabel = dp.indicatorCategory || dp.metricType || '—';
+  const typeCode = dp.indicatorType ?? (dp.sheetType === 'QUAL' ? 3 : 2);
+  const typeLabel = (BOSS_INDICATOR_ENUMS.indicatorTypes.find(x => x.value === typeCode) || {}).label || (dp.sheetType === 'QUAL' ? '文本型' : '数值型');
+  const isNumber = Number(typeCode) === 2;
+  const unitTypeCode = dp.unitType ?? (dp.stdUnit === '%' ? 3 : 1);
+  const unitTypeLabel = (BOSS_INDICATOR_ENUMS.unitTypes.find(x => x.value === unitTypeCode) || {}).label || '—';
+  const fillWayCode = dp.fillWay ?? (dp.formula ? 1 : 0);
+  const fillWayLabel = (BOSS_INDICATOR_ENUMS.fillWays.find(x => x.value === fillWayCode) || {}).label || '手动填报';
+  const yearSumCode = dp.yearSummary ?? (unitTypeCode === 3 ? 2 : (dp.aggRule === 'LATEST' ? 1 : 0));
+  const yearSumLabel = (BOSS_INDICATOR_ENUMS.yearSummaries.find(x => x.value === yearSumCode) || {}).label || '—';
+  const subSumCode = dp.subCompanySummary ?? (unitTypeCode === 3 ? 1 : 0);
+  const subSumLabel = (BOSS_INDICATOR_ENUMS.subCompanySummaries.find(x => x.value === subSumCode) || {}).label || '—';
+  const aggRuleOpts = AGG_RULE_OPTIONS[dp.sheetType === 'QUAL' ? 'QUAL' : 'QUANT'] || AGG_RULE_OPTIONS.QUANT;
+  const aggRuleLabel = (aggRuleOpts.find(x => x.value === dp.aggRule) || {}).label || dp.aggRule || '—';
+  const indNameMap = Object.fromEntries(INDUSTRY_CATALOG.map(i => [i.code, i.name]));
+  const indCode = dp.industryCode || (dp.industryCodes?.[0] && dp.industryCodes[0] !== 'GENERAL' ? dp.industryCodes[0] : 'ALL');
+  const indLabel = indCode === 'ALL' ? 'ALL 全行业通用' : (indNameMap[indCode] || indCode);
+  const frameNameMap = Object.fromEntries(FRAMEWORKS.map(f => [f.code, f.name]));
+  const frameCodes = [...new Set([...(dp.standardCodes || []), ...(dp.ratingCodes || [])])];
+  const frameHtml = frameCodes.length > 0
+    ? '<div class="inline-gap" style="flex-wrap:wrap;gap:6px;">' + frameCodes.map(c => '<span class="cloud-tag">' + esc(frameNameMap[c] || c) + '</span>').join('') + '</div>'
+    : '<span class="col-label">—</span>';
+  const clausesHtml = (dp.clauses || []).length > 0
+    ? '<div class="inline-gap" style="flex-wrap:wrap;gap:6px;">' + dp.clauses.map(c => '<span class="cloud-tag">' + esc(c) + '</span>').join('') + '</div>'
+    : '<span class="col-label">—</span>';
+  const evidenceHtml = (dp.requiredEvidences || []).length > 0
+    ? dp.requiredEvidences.map(e => '<div>• ' + esc(e) + '</div>').join('')
+    : '<span class="col-label">—</span>';
+
+  const roItem = (label, valHtml, full = false) =>
+    '<div class="form-item' + (full ? ' full' : '') + '">' +
+      '<label class="form-label">' + label + '</label>' +
+      '<div class="ro-field-val">' + valHtml + '</div>' +
+    '</div>';
+
+  const existingCodes = new Set([...(state.companyIndicators || []), ...(state.entries || []).map(e => e.dpCode)]);
+  const alreadyAdded = existingCodes.has(dp.dpCode);
+  const isPicked = (state.ui.addPickerSelected || []).includes(dp.dpCode);
+
+  return '<div class="overlay" data-action="close-modal-backdrop">' +
+    '<div class="drawer wide" data-testid="drawer-catalog-indicator-detail">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">指标详情：' + esc(dp.name) + '（' + esc(dp.dpCode) + '）</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body">' +
+        '<div class="panel-card">' +
+          '<div class="panel-head"><strong>标准属性与分类挂载</strong></div>' +
+          '<div class="panel-body">' +
+            '<div class="form-grid">' +
+              roItem('指标编码', '<span class="code-mono">' + esc(dp.businessCode || dp.dpCode) + '</span>') +
+              roItem('ESG 维度', esc(dimLabel)) +
+              roItem('指标名称', '<strong>' + esc(dp.name) + '</strong>', true) +
+              roItem('指标英文名称', esc(dp.showName || '—'), true) +
+              roItem('所属议题（二级）', esc(dp.level2 || dp.topicName || '—')) +
+              roItem('所属三级分类', esc(dp.level3 || dp.subGroup || '—')) +
+              roItem('所属四级指标组', esc(dp.level4 || '—'), true) +
+              roItem('指标性质', '<span class="nature-pill">' + esc(natureLabel) + '</span>') +
+              (dp.sheetType === 'QUANT' ? roItem('计量单位', '<span class="code-mono">' + esc(dp.stdUnit || '—') + '</span>') : '') +
+              roItem('指标类型', '<span class="cloud-tag">' + esc(categoryLabel) + '</span>') +
+              roItem('披露要求', esc(dp.disclosureRequirement || '—')) +
+              roItem('适用行业', esc(indLabel)) +
+              roItem('展示排序', '<span class="code-mono">' + esc(dp.orderNum ?? dp.seq ?? '—') + '</span>') +
+              roItem('参考框架与标准', frameHtml, true) +
+              roItem('对应条款编号', clausesHtml, true) +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="panel-card">' +
+          '<div class="panel-head"><strong>释义说明与填报要求</strong></div>' +
+          '<div class="panel-body">' +
+            '<div class="form-grid">' +
+              roItem('披露内容与释义说明', '<div style="white-space:pre-wrap;line-height:1.6;">' + esc(dp.plainGuidance || '—') + '</div>', true) +
+              roItem('英文释义说明', '<div style="white-space:pre-wrap;line-height:1.6;">' + esc(dp.descriptionEn || '—') + '</div>', true) +
+              roItem('填报要求与必备底稿', evidenceHtml, true) +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="dialog-foot">' +
+        (alreadyAdded
+          ? '<span class="pill-status pill-neutral" style="margin-right:auto;">已在当前指标体系中</span>'
+          : '<button class="btn ' + (isPicked ? '' : 'btn-primary') + '" style="margin-right:auto;" data-action="catalog-detail-toggle-pick" data-dp="' + esc(dp.dpCode) + '">' + (isPicked ? '移出暂选清单' : '加入暂选清单') + '</button>') +
+        '<button class="btn" data-action="close-modal">关闭</button>' +
       '</div>' +
     '</div>' +
   '</div>';
@@ -1285,12 +1351,10 @@ function renderSheetRowEditDrawer(state, rowId) {
             '</select>' +
           '</div>' +
           '<div class="form-item">' +
-            '<label class="form-label">优先级</label>' +
+            '<label class="form-label">标记</label>' +
             '<select class="select" id="sre-priority">' +
-              '<option value="P0" ' + (row.priority === 'P0' ? 'selected' : '') + '>P0 强制</option>' +
-              '<option value="P1" ' + (row.priority === 'P1' ? 'selected' : '') + '>P1 重点</option>' +
+              '<option value="NORMAL" ' + (row.priority !== 'HIGHLIGHT' ? 'selected' : '') + '>常规</option>' +
               '<option value="HIGHLIGHT" ' + (row.priority === 'HIGHLIGHT' ? 'selected' : '') + '>年度亮点</option>' +
-              '<option value="P2" ' + (row.priority === 'P2' ? 'selected' : '') + '>P2 常规</option>' +
             '</select>' +
           '</div>' +
           (row.sheetType === 'QUANT'
@@ -1329,8 +1393,9 @@ function renderSheetRowEditDrawer(state, rowId) {
 
 function renderSheetRowAddModal(state, sheetKey) {
   const ds = (state.sheetGen?.deptSheets || []).find(s => s.sheetKey === sheetKey) || state.sheetGen?.deptSheets?.[0];
-  const existingInDept = new Set((state.sheetGen?.rows || []).filter(r => r.sheetKey === ds?.sheetKey).map(r => r.dpCode));
-  const candidates = MASTER_DATAPOINTS.filter(d => !existingInDept.has(d.dpCode)).slice(0, 60);
+  const defaultSheetType = state.ui.modal?.sheetType || state.ui.sheetGenPreviewTab || 'QUANT';
+  const isQuant = defaultSheetType === 'QUANT';
+  const selectedOrgIds = new Set(state.sheetGen?.config?.selectedOrgIds || (state.batch?.orgs || []).map(o => o.id));
   return '<div class="overlay center" data-action="close-modal-backdrop">' +
     '<div class="modal wide" data-testid="modal-sheet-row-add">' +
       '<div class="dialog-head">' +
@@ -1338,31 +1403,82 @@ function renderSheetRowAddModal(state, sheetKey) {
         '<button class="btn-link" data-action="close-modal">✕</button>' +
       '</div>' +
       '<div class="dialog-body stack" style="gap:14px;">' +
-        '<div class="panel-card">' +
-          '<div class="panel-head"><strong>从标准库补录</strong></div>' +
-          '<div class="panel-body inline-gap">' +
-            '<select class="select" id="sra-dict-code" style="flex:1;">' +
-              candidates.map(d => '<option value="' + esc(d.dpCode) + '">' + esc(d.dpCode + ' · ' + d.name + ' [' + (d.sheetType === 'QUANT' ? '定量' : '定性') + ']') + '</option>').join('') +
-            '</select>' +
-            '<button class="btn btn-primary" data-action="confirm-sheet-row-add-dict" data-sheet-key="' + esc(ds?.sheetKey || '') + '">加入</button>' +
-          '</div>' +
-        '</div>' +
-        '<div class="panel-card">' +
-          '<div class="panel-head"><strong>新建定制项</strong></div>' +
-          '<div class="panel-body form-grid">' +
-            '<div class="form-item"><label class="form-label required">编码</label><input class="input" id="sra-code" value="IND-EXT-' + String(Math.floor(10 + Math.random() * 89)) + '" /></div>' +
-            '<div class="form-item"><label class="form-label required">类型</label><select class="select" id="sra-sheet"><option value="QUANT">定量</option><option value="QUAL">定性</option></select></div>' +
-            '<div class="form-item full"><label class="form-label required">名称</label><input class="input" id="sra-name" placeholder="例如：出口欧盟 CBAM 碳关税测算覆盖产品数" /></div>' +
-            '<div class="form-item"><label class="form-label">单位</label><input class="input" id="sra-unit" placeholder="款 / 吨 / 万元" /></div>' +
-            '<div class="form-item"><label class="form-label">优先级</label><select class="select" id="sra-prio"><option value="HIGHLIGHT">年度亮点</option><option value="P0">P0 强制</option><option value="P1">P1 重要</option></select></div>' +
-            '<div class="form-item full"><label class="form-label required">填报引导</label><textarea class="textarea" id="sra-guidance"></textarea></div>' +
-            '<div class="form-item full"><label class="form-label">必交底稿</label><input class="input" id="sra-ev" /></div>' +
-          '</div>' +
+        '<div class="form-grid">' +
+            '<div class="form-item"><label class="form-label required">指标编码</label><input class="input code-mono" id="sra-code" value="IND-EXT-' + String(Math.floor(10 + Math.random() * 89)) + '" /></div>' +
+            '<div class="form-item"><label class="form-label required">收资表类型</label><select class="select" id="sra-sheet" data-action="sra-change-sheet"><option value="QUANT" ' + (isQuant ? 'selected' : '') + '>定量表</option><option value="QUAL" ' + (!isQuant ? 'selected' : '') + '>定性表</option></select></div>' +
+            '<div class="form-item full"><label class="form-label required">' + (isQuant ? '指标名称' : '定性收资项名称') + '</label><input class="input" id="sra-name" placeholder="例如：出口欧盟 CBAM 碳关税测算覆盖产品数" /></div>' +
+            '<div class="form-item full"><label class="form-label required">' + (isQuant ? '口径与填报提示' : '采集要点与填报引导') + '</label><textarea class="textarea" id="sra-guidance" rows="3" placeholder="说明统计口径、范围与填写要点"></textarea></div>' +
+            (isQuant ? (
+              '<div class="form-item"><label class="form-label">标准单位</label><input class="input" id="sra-unit" placeholder="如 MWh / 吨 / 万元" /></div>' +
+              '<div class="form-item"><label class="form-label">允许单位（逗号分隔）</label><input class="input" id="sra-allowed-units" placeholder="如 MWh,kWh,万kWh" /></div>' +
+              '<div class="form-item full"><label class="form-label">填报边界</label>' +
+                '<div class="chip-group" id="sra-orgs">' +
+                  (state.batch?.orgs || []).map(o => '<label class="chip-check ' + (selectedOrgIds.has(o.id) ? 'checked' : '') + '"><input type="checkbox" value="' + esc(o.id) + '" ' + (selectedOrgIds.has(o.id) ? 'checked' : '') + ' /><span>' + esc(o.name) + '</span></label>').join('') +
+                '</div>' +
+              '</div>' +
+              '<div class="form-item"><label class="form-label">2024 历史参考</label><input class="input" id="sra-h2024" placeholder="选填，如 1,240" /></div>' +
+              '<div class="form-item"><label class="form-label">2025 历史参考</label><input class="input" id="sra-h2025" placeholder="选填，如 1,310" /></div>'
+            ) : '') +
+            '<div class="form-item full"><label class="form-label">' + (isQuant ? '必交底稿（分号分隔）' : '必交材料（分号分隔）') + '</label><input class="input" id="sra-ev" placeholder="例如：年度电费结算单；能源管理台账" /></div>' +
+            '<div class="form-item"><label class="form-label">标记</label><select class="select" id="sra-prio"><option value="NORMAL">常规</option><option value="HIGHLIGHT">年度亮点</option></select></div>' +
+            '<div class="form-item"><label class="form-label">来源</label><input class="input" id="sra-refs" value="项目专项增补" placeholder="如：A股 第24条 / 访谈专项增补" /></div>' +
         '</div>' +
       '</div>' +
       '<div class="dialog-foot">' +
         '<button class="btn" data-action="close-modal">取消</button>' +
         '<button class="btn btn-primary" data-action="confirm-sheet-row-add-custom" data-sheet-key="' + esc(ds?.sheetKey || '') + '">确定新增</button>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderSgDeptModal(state, mode, sheetKey) {
+  const sg = ensureSheetGenInitialized(state);
+  const isEdit = mode === 'edit';
+  const ds = isEdit ? (sg.deptSheets || []).find(s => s.sheetKey === sheetKey) : null;
+  return '<div class="overlay center" data-action="close-modal-backdrop">' +
+    '<div class="modal" style="width:460px;" data-testid="modal-sg-dept">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">' + (isEdit ? '编辑部门' : '新增部门') + '</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body">' +
+        '<div class="form-grid">' +
+          '<div class="form-item full">' +
+            '<label class="form-label required">部门名称</label>' +
+            '<input class="input" id="sg-dept-name" value="' + esc(isEdit ? (ds?.deptName || '') : '') + '" placeholder="例如：研发与产品创新部" />' +
+          '</div>' +
+          '<div class="form-item full">' +
+            '<label class="form-label">负责人</label>' +
+            '<input class="input" id="sg-dept-owner" value="' + esc(isEdit ? (ds?.owner || '') : '') + '" placeholder="例如：陈研发" />' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="dialog-foot">' +
+        '<button class="btn" data-action="close-modal">取消</button>' +
+        '<button class="btn btn-primary" data-action="confirm-save-sg-dept" data-mode="' + esc(mode) + '" data-sheet-key="' + esc(sheetKey || '') + '" data-testid="btn-confirm-save-sg-dept">确定</button>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderSgDeptDeleteModal(state, sheetKey) {
+  const sg = ensureSheetGenInitialized(state);
+  const ds = (sg.deptSheets || []).find(s => s.sheetKey === sheetKey);
+  if (!ds) return '';
+  const rowCnt = (sg.rows || []).filter(r => r.sheetKey === sheetKey).length;
+  return '<div class="overlay center" data-action="close-modal-backdrop">' +
+    '<div class="modal" style="width:420px;" data-testid="modal-sg-dept-delete">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">删除部门</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body">' +
+        '<div style="font-size:13.5px;line-height:1.65;">确认删除部门「<strong>' + esc(ds.deptName) + '</strong>」吗？该部门下共 <strong>' + rowCnt + '</strong> 条收资项将一并移除。</div>' +
+      '</div>' +
+      '<div class="dialog-foot">' +
+        '<button class="btn" data-action="close-modal">取消</button>' +
+        '<button class="btn btn-danger" data-action="confirm-delete-sg-dept" data-sheet-key="' + esc(sheetKey) + '" data-testid="btn-confirm-delete-sg-dept">确认删除</button>' +
       '</div>' +
     '</div>' +
   '</div>';
@@ -1382,7 +1498,7 @@ function renderSheetInsightAddModal(state) {
             '<select class="select" id="ins-cat">' +
               '<option value="HIGHLIGHT_ADD">亮点增补</option>' +
               '<option value="FACT_VERIFY">口头核实</option>' +
-              '<option value="TODO_MERGE">待补 TODO</option>' +
+              '<option value="TODO_MERGE">访谈待补项</option>' +
               '<option value="NA_PREJUDGE">预判不适用</option>' +
             '</select>' +
           '</div>' +
@@ -1510,30 +1626,35 @@ export function previewAiGenIndicatorCodes(draft) {
 
 function renderAiGenIndicatorsModal(state) {
   const modal = state.ui.modal || {};
-  const hasUpstream = !!modal.hasUpstream;
-  const draft = modal.draft || { standards: [], ratings: [], industry: 'GENERAL', topics: [], mode: 'CORE' };
+  const draft = modal.draft || { researchProjectId: '', materialityAnalysisId: '', standards: [], ratings: [], industry: 'ALL', topics: [], mode: 'CORE' };
   const matchedCodes = previewAiGenIndicatorCodes(draft);
   const matchedDps = matchedCodes.map(c => MASTER_DATAPOINTS.find(d => d.dpCode === c)).filter(Boolean);
   const qCnt = matchedDps.filter(d => d.sheetType === 'QUANT').length;
   const qlCnt = matchedDps.length - qCnt;
+  const hasMat = !!draft.materialityAnalysisId || (draft.topics || []).length > 0;
 
   return '<div class="overlay center" data-action="close-modal-backdrop">' +
     '<div class="modal wide" style="width:760px;" data-testid="modal-ai-gen-indicators">' +
       '<div class="dialog-head">' +
-        '<div class="inline-gap">' +
-          '<div class="dialog-title">AI 生成 ESG 指标体系</div>' +
-          '<span class="pill-status ' + (hasUpstream ? 'pill-success' : 'pill-warn') + '">' + (hasUpstream ? '已带入阶段一/二结果' : '未执行阶段一/二') + '</span>' +
-        '</div>' +
-        '<div class="inline-gap">' +
-          '<button class="btn-link" style="font-size:12px;" data-action="toggle-ai-gen-upstream">' + (hasUpstream ? '切换为未做阶段一/二' : '模拟已带入阶段一/二') + '</button>' +
-          '<button class="btn-link" data-action="close-modal">✕</button>' +
-        '</div>' +
+        '<div class="dialog-title">AI 生成 ESG 指标体系</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
       '</div>' +
       '<div class="dialog-body stack" style="gap:14px;">' +
-        '<div class="alert-bar ' + (hasUpstream ? 'info' : 'warn') + '" data-testid="ai-gen-upstream-banner">' +
-          (hasUpstream
-            ? '<span>已自动带入阶段一「ESG披露与评级对标体系」及阶段二「实质性议题」，请核对后确认生成。</span>'
-            : '<span>未检测到阶段一/二记录，请先选择适用监管合规、披露准则或评级评价体系。</span>') +
+        '<div class="form-grid">' +
+          '<div class="form-item">' +
+            '<label class="form-label">关联调研访谈（选填）</label>' +
+            '<select class="select" data-action="aigen-set-research" data-testid="select-aigen-research">' +
+              '<option value="">不关联（手动选择下方标准与行业）</option>' +
+              UPSTREAM_RESEARCH_PROJECTS.map(p => '<option value="' + esc(p.id) + '" ' + (draft.researchProjectId === p.id ? 'selected' : '') + '>' + esc(p.name) + '</option>').join('') +
+            '</select>' +
+          '</div>' +
+          '<div class="form-item">' +
+            '<label class="form-label">关联重要性议题分析（选填）</label>' +
+            '<select class="select" data-action="aigen-set-materiality" data-testid="select-aigen-materiality">' +
+              '<option value="">不关联（不按议题裁剪）</option>' +
+              UPSTREAM_MATERIALITY_ANALYSES.map(m => '<option value="' + esc(m.id) + '" ' + (draft.materialityAnalysisId === m.id ? 'selected' : '') + '>' + esc(m.name) + '</option>').join('') +
+            '</select>' +
+          '</div>' +
         '</div>' +
         '<div class="stack" style="gap:12px;">' +
           FRAMEWORK_GROUPS.map(grp => {
@@ -1569,7 +1690,7 @@ function renderAiGenIndicatorsModal(state) {
               '<option value="FULL" ' + (draft.mode === 'FULL' ? 'selected' : '') + '>所选体系全量命中指标</option>' +
             '</select>' +
           '</div>' +
-          (hasUpstream
+          (hasMat
             ? '<div class="form-item full">' +
                 '<label class="form-label">阶段二实质性议题</label>' +
                 '<div class="chip-group">' +
@@ -1683,6 +1804,10 @@ function renderSheetPlanModal(state, mode = 'add') {
   const defaultSysId = isEdit && activePlan
     ? (activePlan.systemId || systems[0]?.id || '')
     : (state.activeSystemId || systems[0]?.id || '');
+  const selectedSys = systems.find(s => s.id === defaultSysId);
+  const defaultResearchId = isEdit && activePlan
+    ? (activePlan.researchProjectId ?? selectedSys?.researchProjectId ?? '')
+    : (selectedSys?.researchProjectId || '');
 
   return '<div class="overlay center" data-action="close-modal-backdrop">' +
     '<div class="modal" data-testid="modal-sheet-plan">' +
@@ -1704,13 +1829,20 @@ function renderSheetPlanModal(state, mode = 'add') {
           '</div>' +
           '<div class="form-item full">' +
             '<label class="form-label required">关联指标体系</label>' +
-            '<select class="select" id="sp-system-id">' +
+            '<select class="select" id="sp-system-id" data-action="sp-system-change">' +
               systems.map(s => {
                 const cnt = s.id === state.activeSystemId
                   ? (state.companyIndicators || []).length
                   : (s.data?.companyIndicators || []).length;
-                return '<option value="' + esc(s.id) + '" ' + (s.id === defaultSysId ? 'selected' : '') + '>' + esc(s.period + ' - ' + s.name + '（' + cnt + ' 项指标）') + '</option>';
+                return '<option value="' + esc(s.id) + '" data-research="' + esc(s.researchProjectId || '') + '" ' + (s.id === defaultSysId ? 'selected' : '') + '>' + esc(s.period + ' - ' + s.name + '（' + cnt + ' 项指标）') + '</option>';
               }).join('') +
+            '</select>' +
+          '</div>' +
+          '<div class="form-item full">' +
+            '<label class="form-label">关联调研访谈（选填，默认继承所选指标体系）</label>' +
+            '<select class="select" id="sp-research-id">' +
+              '<option value="">不关联（仅按标准指标生成，或后续手动上传纪要）</option>' +
+              UPSTREAM_RESEARCH_PROJECTS.map(p => '<option value="' + esc(p.id) + '" ' + (defaultResearchId === p.id ? 'selected' : '') + '>' + esc(p.name) + '（' + esc(p.summary) + '）</option>').join('') +
             '</select>' +
           '</div>' +
         '</div>' +
@@ -1802,7 +1934,7 @@ function renderSheetGenConfigDrawer(state, drawerType) {
     const catLabelMap = {
       FACT_VERIFY: { text: '口头核实', cls: 'pill-info' },
       HIGHLIGHT_ADD: { text: '亮点增补', cls: 'pill-ai' },
-      TODO_MERGE: { text: '待补TODO', cls: 'pill-warn' },
+      TODO_MERGE: { text: '访谈待补项', cls: 'pill-warn' },
       NA_PREJUDGE: { text: '预判不适用', cls: 'pill-neutral' }
     };
     bodyHtml = '<div class="stack" style="gap:14px;">' +

@@ -18,9 +18,13 @@ fs.mkdirSync(outDir, { recursive: true });
 
     await page.goto('http://localhost:8090/', { waitUntil: 'networkidle' });
 
-    // 0. 校验菜单顺序：「ESG指标体系管理」位于第一位，「AI 收资表生成」位于其下方；且无指标体系时 AI 收资表先引导建体系
+    // 0. 校验左侧菜单顺序与文案（含删除原始底稿证据库）
     const menuOrder = await page.locator('.sider-sublist .sider-item').evaluateAll(els => els.map(e => e.dataset.menu));
-    assert('左侧菜单顺序正确：AI 收资表生成位于 ESG指标体系管理 下方', menuOrder[0] === 'indicators' && menuOrder[1] === 'sheetgen', JSON.stringify(menuOrder.slice(0, 4)));
+    const menuLabels = await page.locator('.sider-sublist .sider-item').evaluateAll(els => els.map(e => e.querySelector('span')?.textContent?.trim() || ''));
+    assert('左侧菜单顺序与精简文案正确（已删除原始底稿证据库）',
+      JSON.stringify(menuOrder) === JSON.stringify(['indicators', 'sheetgen', 'dispatch', 'tasks', 'matrix', 'review', 'summary'])
+      && JSON.stringify(menuLabels) === JSON.stringify(['ESG指标管理', 'ESG收资表', '任务下发', '任务填报', '进度查看', '数据审核', 'ESG数据管理']),
+      JSON.stringify({ menuOrder, menuLabels }));
     await page.locator('[data-action="nav-menu"][data-menu="sheetgen"]').click();
     const noIndGuard = await page.locator('[data-testid="empty-sheetgen-no-indicators"]').count();
     assert('尚未建立企业指标体系时，AI 收资表生成前置拦截并引导前往指标体系管理', noIndGuard === 1, 'noIndGuard=' + noIndGuard);
@@ -36,11 +40,12 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-action="aigen-toggle-rat"][data-code="ECOVADIS"]').check();
     const previewManualTxt = await page.locator('[data-testid="ai-gen-preview-count"]').textContent();
     await page.screenshot({ path: path.join(outDir, '16_ai_gen_no_upstream.png') });
-    await page.locator('[data-action="toggle-ai-gen-upstream"]').click();
-    const upstreamBannerTxt = await page.locator('[data-testid="ai-gen-upstream-banner"]').textContent();
+    await page.selectOption('[data-testid="select-aigen-research"]', 'RES-2026-01');
+    await page.selectOption('[data-testid="select-aigen-materiality"]', 'MAT-2026-01');
+    const topicChipsCnt = await page.locator('[data-action="aigen-toggle-topic"]:checked').count();
     const previewUpTxt = await page.locator('[data-testid="ai-gen-preview-count"]').textContent();
     await page.screenshot({ path: path.join(outDir, '17_ai_gen_with_upstream.png') });
-    assert('AI 一键生成指标体系双模式弹窗：无阶段一/二需勾选合规与评级，有阶段一/二自动带入确认', btnDisabledEmpty && previewManualTxt.includes('预计生成') && upstreamBannerTxt.includes('已自动带入') && previewUpTxt.includes('预计生成'), JSON.stringify({ previewManualTxt, previewUpTxt }));
+    assert('AI 生成指标体系弹窗支持选填关联调研访谈与重要性议题分析并自动带入标准、行业与议题', btnDisabledEmpty && previewManualTxt.includes('预计生成') && topicChipsCnt === 10 && previewUpTxt.includes('预计生成'), JSON.stringify({ previewManualTxt, topicChipsCnt, previewUpTxt }));
     await page.locator('[data-action="close-modal"]').first().click();
 
     await page.locator('[data-testid="empty-indicators-init"] [data-action="open-indicator-catalog"]').click();
@@ -52,18 +57,16 @@ fs.mkdirSync(outDir, { recursive: true });
     const l5 = await page.locator('tr[data-level="5"]').count();
     assert('选配 6 项指标后企业指标体系立即按五级树展示', l5 === 6, 'l5=' + l5);
 
-    // 校验自定义新建指标表单与 Boss 后台字段对齐及联动
+    // 校验自定义新建指标表单（已移除采集形态与汇总规则块，定量保留计量单位）
     await page.locator('[data-action="open-custom-metric-drawer"]').click();
     await page.waitForSelector('[data-testid="drawer-custom-metric"]');
+    const customDrawerTxt = await page.locator('[data-testid="drawer-custom-metric"]').textContent();
+    assert('自定义新建指标抽屉已移除「采集形态与汇总规则」区块并保留计量单位',
+      !customDrawerTxt.includes('采集形态与汇总规则') && (await page.locator('#boss-ind-unit').count()) === 1,
+      'ok');
     await page.fill('#boss-ind-businessCode', 'E3.9.1-01');
     await page.fill('#boss-ind-name', '工业用水循环利用率');
-    await page.selectOption('#boss-ind-unitType', '3');
-    const unitVal = await page.inputValue('#boss-ind-unit');
-    const yearSumVal = await page.inputValue('#boss-ind-yearSummary');
-    const subSumVal = await page.inputValue('#boss-ind-subCompanySummary');
-    assert('选择百分比单位时自动锁定单位为%且年度/子公司汇总置为不汇总（对齐Boss校验）', unitVal === '%' && yearSumVal === '2' && subSumVal === '1', JSON.stringify({ unitVal, yearSumVal, subSumVal }));
-    await page.selectOption('#boss-ind-fillWay', '1');
-    await page.fill('#boss-ind-formula', '循环利用水量 ÷ 总工业用水量 × 100%');
+    await page.fill('#boss-ind-unit', '%');
     await page.screenshot({ path: path.join(outDir, '06_custom_metric_boss_fields.png') });
     await page.locator('[data-action="confirm-create-custom-metric"]').click();
     const l5AfterCustom = await page.locator('tr[data-level="5"]').count();
@@ -71,6 +74,8 @@ fs.mkdirSync(outDir, { recursive: true });
 
     await page.locator('[data-action="open-indicator-edit"][data-dp="E3.9.1-01"]').click();
     await page.waitForSelector('[data-testid="drawer-indicator-edit"]');
+    const editDrawerTxt = await page.locator('[data-testid="drawer-indicator-edit"]').textContent();
+    assert('指标详情抽屉已移除「采集形态与汇总规则」区块', !editDrawerTxt.includes('采集形态与汇总规则'), 'ok');
     await page.screenshot({ path: path.join(outDir, '07_indicator_edit_boss_fields.png') });
     await page.locator('[data-action="close-modal"]').first().click();
 
@@ -81,7 +86,31 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-action="nav-menu"][data-menu="dispatch"]').click();
     await page.waitForSelector('[data-testid="dispatch-assign-tab"]');
     const dispRows = await page.locator('tbody tr').count();
-    assert('任务下发页展示全部 7 项待分派指标', dispRows === 7, 'dispRows=' + dispRows);
+    const dispThs = await page.locator('table.cloud-table thead th').evaluateAll(els => els.map(e => e.textContent.trim()));
+    const dispTabs = await page.locator('.dispatch-step-bar .segmented-item').evaluateAll(els => els.map(e => e.textContent.trim()));
+    const hasSysSelector = await page.locator('[data-testid="dispatch-select-system"]').count();
+    assert('任务下发关联指标体系、标签为任务指派/任务查看且已删除分拆主体列',
+      dispRows === 7 && hasSysSelector === 1 && !dispThs.includes('分拆统计主体与切片边界')
+      && dispTabs[0].startsWith('任务指派') && dispTabs[1].startsWith('任务查看'),
+      JSON.stringify({ dispRows, hasSysSelector, dispThs, dispTabs }));
+
+    // 校验行内「+」添加多个责任部门 + 列表直接修改汇总规则
+    const firstDpAddBtn = page.locator('.inline-dept-add-btn').first();
+    const firstDpCode = await firstDpAddBtn.getAttribute('data-dp');
+    await firstDpAddBtn.click();
+    await page.waitForSelector('[data-testid="dept-popover-' + firstDpCode + '"]');
+    await page.locator('[data-testid="dept-popover-' + firstDpCode + '"] input[type="checkbox"]').nth(0).check();
+    await page.locator('[data-testid="dept-popover-' + firstDpCode + '"] input[type="checkbox"]').nth(1).check();
+    await page.locator('[data-action="dispatch-close-dept-popover"]').click();
+    const firstRowDeptTags = await page.locator('tbody tr[data-dp="' + firstDpCode + '"] .inline-dept-cell .cloud-tag.org').count();
+    const firstRowIndexAfter = await page.locator('tbody tr').evaluateAll((trs, code) => trs.findIndex(tr => tr.getAttribute('data-dp') === code), firstDpCode);
+    const firstAggSelect = page.locator('[data-testid="select-agg-' + firstDpCode + '"]');
+    const nextAggVal = await firstAggSelect.evaluate(el => el.options[1]?.value || el.value);
+    await firstAggSelect.selectOption(nextAggVal);
+    const curAggVal = await firstAggSelect.inputValue();
+    assert('任务下发支持列表点击「+」添加多个责任部门，并支持行内直接修改汇总规则',
+      firstRowDeptTags === 2 && firstRowIndexAfter === 0 && curAggVal === nextAggVal,
+      JSON.stringify({ firstDpCode, firstRowDeptTags, firstRowIndexAfter, curAggVal }));
 
     const dBoxes = page.locator('tbody input[type="checkbox"]');
     for (let i = 0; i < 3; i++) await dBoxes.nth(i).check();
@@ -90,7 +119,7 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-action="confirm-batch-assign"]').click();
 
     await page.locator('[data-action="dispatch-auto-assign-all"]').click();
-    const unassignedTile = await page.locator('.summary-tile-val').first().textContent();
+    const unassignedTile = await page.locator('[data-testid="dispatch-unassigned-count"]').textContent();
     assert('批量指派 + 一键默认归口分配后待分派指标归零', unassignedTile.trim() === '0', unassignedTile);
 
     await page.locator('[data-action="dispatch-switch-tab"][data-val="preview"]').first().click();
@@ -124,7 +153,7 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('.catalog-table-wrap tbody tr[data-level="5"] input[type="checkbox"]').first().check();
     await page.locator('[data-action="confirm-add-catalog-metrics"]').click();
     await page.locator('[data-action="nav-menu"][data-menu="dispatch"]').click();
-    const unassAfterAdd = await page.locator('.summary-tile-val').first().textContent();
+    const unassAfterAdd = await page.locator('[data-testid="dispatch-unassigned-count"]').textContent();
     assert('增量新增 1 项指标后任务下发准确识别为 1 项待分派', unassAfterAdd.trim() === '1', unassAfterAdd);
     await page.locator('[data-action="dispatch-switch-tab"][data-val="assign"]').click();
     await page.locator('[data-action="dispatch-auto-assign-all"]').click();
@@ -190,30 +219,64 @@ fs.mkdirSync(outDir, { recursive: true });
     const isRealXlsx = dlBuf[0] === 0x50 && dlBuf[1] === 0x4b && dlStr.includes('Sheet1_定量数据收资表') && dlStr.includes('Sheet2_定性管理制度与案例');
     assert('导出单部门收资表生成真实可打开的三页签 OOXML .xlsx 文件', isRealXlsx, download.suggestedFilename() + ' (' + dlBuf.length + ' bytes)');
 
-    // 7. 校验 AI 收资表页头已移除冗余「口径问答」按钮，且左侧部门栏不再显示容易歧义的「待审」字样
     const hasSheetQaBtn = await page.locator('[data-action="open-sheet-qa"]').count();
-    const railTxt = await page.locator('.sg-dept-rail').textContent();
-    assert('AI 收资表页头已移除口径问答按钮，且部门栏改用「AI 定制」无待审歧义', hasSheetQaBtn === 0 && !railTxt.includes('待审'), JSON.stringify({ hasSheetQaBtn, railTxt: railTxt.slice(0, 60) }));
+    const hasLinkedBadge = await page.locator('[data-testid="badge-linked-system"]').count();
+    const hasConfigBtn = await page.locator('[data-testid="btn-sg-open-config"]').count();
+    const hasZipBtn = await page.locator('[data-testid="btn-export-all-zip"]').count();
+    const hasSyncAllBtn = await page.locator('[data-testid="btn-sync-all-tasks"]').count();
+    const hasSingleSyncBtn = await page.locator('[data-action="sync-single-sheet-task"], [data-action="enter-fill-pkg"]').count();
+    const hasVersionBtn = await page.locator('[data-action="open-sheet-versions"]').count();
+    const deptPillCount = await page.locator('.sg-dept-card .pill-status').count();
+    assert('AI 收资表已移除顶栏关联体系/版本号/生成配置/导出全部/全部同步任务、单部门同步与部门状态标签',
+      hasSheetQaBtn === 0 && hasLinkedBadge === 0 && hasVersionBtn === 0 && hasConfigBtn === 0 && hasZipBtn === 0 && hasSyncAllBtn === 0 && hasSingleSyncBtn === 0 && deptPillCount === 0,
+      JSON.stringify({ hasSheetQaBtn, hasLinkedBadge, hasVersionBtn, hasConfigBtn, hasZipBtn, hasSyncAllBtn, hasSingleSyncBtn, deptPillCount }));
 
-    // 8. 切换到步骤 3 交付分发页并验证版本历史与真同步至路径二
-    await page.locator('[data-action="sg-switch-step"][data-val="deliver"]').click();
-    await page.waitForSelector('[data-testid="sg-step-deliver"]');
-    await page.screenshot({ path: path.join(outDir, '12_sheetgen_step3_deliver.png') });
-    await page.locator('[data-testid="btn-sync-all-tasks"]').click();
-    const tasksAfterSync = await page.locator('.task-row-card').count();
-    assert('步骤3 一键同步至路径二在线任务真实写入任务包与填报条目', tasksAfterSync >= 4, 'tasksAfterSync=' + tasksAfterSync);
+    // 7.1 校验左侧部门支持新增、编辑、删除
+    const deptCountBefore = await page.locator('.sg-dept-card').count();
+    await page.locator('[data-testid="btn-sg-dept-add"]').click();
+    await page.waitForSelector('[data-testid="modal-sg-dept"]');
+    await page.fill('#sg-dept-name', '研发创新部');
+    await page.fill('#sg-dept-owner', '陈研发');
+    await page.locator('[data-testid="btn-confirm-save-sg-dept"]').click();
+    const deptCountAfterAdd = await page.locator('.sg-dept-card').count();
+    const addedSheetKey = await page.locator('.sg-dept-card.active').getAttribute('data-sheet-key');
+    await page.locator('[data-testid="btn-sg-dept-edit-' + addedSheetKey + '"]').click();
+    await page.waitForSelector('[data-testid="modal-sg-dept"]');
+    await page.fill('#sg-dept-name', '研发与产品部');
+    await page.locator('[data-testid="btn-confirm-save-sg-dept"]').click();
+    const renamedDeptTxt = await page.locator('.sg-dept-card.active').textContent();
+    // 7.2 校验「+ 新增」收资项弹窗字段对齐列表展示字段（定量含单位/边界/历史参考/必交底稿/来源）
+    await page.locator('[data-action="open-sheet-row-add"]').click();
+    await page.waitForSelector('[data-testid="modal-sheet-row-add"]');
+    const hasDictBackfill = await page.locator('#sra-dict-code').count();
+    await page.selectOption('#sra-sheet', 'QUANT');
+    const sraFieldsOk = (await page.locator('#sra-unit').count()) === 1
+      && (await page.locator('#sra-allowed-units').count()) === 1
+      && (await page.locator('#sra-orgs').count()) === 1
+      && (await page.locator('#sra-h2024').count()) === 1
+      && (await page.locator('#sra-h2025').count()) === 1
+      && (await page.locator('#sra-ev').count()) === 1
+      && (await page.locator('#sra-refs').count()) === 1;
+    await page.screenshot({ path: path.join(outDir, '23_sheetgen_add_row_modal.png') });
+    await page.locator('[data-testid="modal-sheet-row-add"] [data-action="close-modal"]').first().click();
+    assert('AI 收资表「+ 新增」弹窗已移除标准库补录且字段与列表展示列完全对齐', hasDictBackfill === 0 && sraFieldsOk, JSON.stringify({ hasDictBackfill, sraFieldsOk }));
+    await page.locator('[data-testid="btn-sg-dept-del-' + addedSheetKey + '"]').click();
+    await page.waitForSelector('[data-testid="modal-sg-dept-delete"]');
+    await page.locator('[data-testid="btn-confirm-delete-sg-dept"]').click();
+    const deptCountAfterDel = await page.locator('.sg-dept-card').count();
+    assert('AI 收资表左侧部门栏支持新增、编辑与删除',
+      deptCountAfterAdd === deptCountBefore + 1 && renamedDeptTxt.includes('研发与产品部') && deptCountAfterDel === deptCountBefore,
+      JSON.stringify({ deptCountBefore, deptCountAfterAdd, deptCountAfterDel }));
+
+    // 8. 验证顶部已去除三步条，顶栏保持单行不换行
+    const stepperCount = await page.locator('[data-testid="sg-stepper"]').count();
+    assert('AI 收资表已去掉三步条', stepperCount === 0, JSON.stringify({ stepperCount }));
+    const indHeaderCheck = await page.locator('.page-header').boundingBox();
+    assert('AI 收资表工作台顶栏保持单行不换行', indHeaderCheck && indHeaderCheck.height <= 74, JSON.stringify({ h: indHeaderCheck?.height }));
+    await page.screenshot({ path: path.join(outDir, '24_sheetgen_review_clean.png') });
 
     // ==================== 其余页面真导出与生产级闭环验收 ====================
-    // 9. 任务下发页导出分部门真 .zip
-    await page.locator('[data-action="nav-menu"][data-menu="dispatch"]').click();
-    const [dlDispatch] = await Promise.all([
-      page.waitForEvent('download'),
-      page.locator('[data-testid="btn-export-dispatch-zip"]').click()
-    ]);
-    const bufDisp = fs.readFileSync(await dlDispatch.path());
-    assert('任务下发页导出真实分部门收资表 .zip 压缩包', bufDisp[0] === 0x50 && bufDisp[1] === 0x4b && dlDispatch.suggestedFilename().endsWith('.zip'), dlDispatch.suggestedFilename() + ' (' + bufDisp.length + ' bytes)');
-
-    // 10. 任务填报详情页导出真实 .xlsx
+    // 9. 任务填报详情页导出真实 .xlsx
     await page.locator('[data-action="nav-menu"][data-menu="tasks"]').click();
     await page.locator('[data-action="enter-fill-pkg"]').first().click();
     const [dlPkg] = await Promise.all([
@@ -222,18 +285,6 @@ fs.mkdirSync(outDir, { recursive: true });
     ]);
     const bufPkg = fs.readFileSync(await dlPkg.path());
     assert('任务填报详情页导出真实三页签 .xlsx 工作簿', bufPkg[0] === 0x50 && bufPkg[1] === 0x4b && bufPkg.toString('utf8').includes('Sheet1_定量数据收资表'), dlPkg.suggestedFilename() + ' (' + bufPkg.length + ' bytes)');
-
-    // 11. 原始底稿证据库导出真实审计底稿 .zip
-    await page.locator('[data-action="nav-menu"][data-menu="evidences"]').click();
-    await page.locator('[data-action="open-upload-evidence"]').click();
-    await page.fill('#up-ev-name', '苏州基地_2026年供电局电费结算单.pdf');
-    await page.locator('[data-action="confirm-upload-evidence"]').click();
-    const [dlEv] = await Promise.all([
-      page.waitForEvent('download'),
-      page.locator('[data-testid="btn-export-evidence-zip"]').click()
-    ]);
-    const bufEv = fs.readFileSync(await dlEv.path());
-    assert('原始底稿证据库打包下载真实审计底稿 .zip（含索引表）', bufEv[0] === 0x50 && bufEv[1] === 0x4b && bufEv.toString('utf8').includes('原始底稿证据索引.xlsx'), dlEv.suggestedFilename() + ' (' + bufEv.length + ' bytes)');
 
     // 12. ESG 数据管理页导出真实集团合并台账 .xlsx
     await page.locator('[data-action="nav-menu"][data-menu="summary"]').click();
@@ -253,8 +304,33 @@ fs.mkdirSync(outDir, { recursive: true });
     const hasL1ToL5 = (await page.locator('.catalog-table-wrap tbody tr[data-level="1"]').count()) > 0
       && (await page.locator('.catalog-table-wrap tbody tr[data-level="4"]').count()) > 0
       && (await page.locator('.catalog-table-wrap tbody tr[data-level="5"]').count()) > 0;
-    assert('选配中心适用行业为 SASB 11 大类，右侧按五级树展示且已删除「所属议题」列', sasbCnt === 11 && !catThs.includes('所属议题') && hasL1ToL5, JSON.stringify({ sasbCnt, catThs }));
+    const catHeaderTitleCount = await page.locator('.page-header .page-title').count();
+    const catCustomBtnCount = await page.locator('.page-header [data-action="open-custom-metric-drawer"]').count();
+    const gPillarText = (await page.locator('.catalog-table-wrap tbody tr.group-row-M3 .sticky-col-name').textContent() || '').trim();
+    assert('选配中心顶栏已移除标题与自定义新建按钮，治理维度文案正确且表头含指标类型与操作列',
+      sasbCnt === 11 && !catThs.includes('所属议题') && catThs.includes('指标类型') && catThs.includes('操作')
+      && hasL1ToL5 && catHeaderTitleCount === 0 && catCustomBtnCount === 0
+      && gPillarText.includes('治理（G）') && !gPillarText.includes('公司治理'),
+      JSON.stringify({ sasbCnt, catThs, catHeaderTitleCount, catCustomBtnCount, gPillarText }));
     await page.locator('.catalog-tree-pane [data-action="picker-select-node"][data-dim="standard"][data-key="ALL"]').click();
+    // 校验指标类型表头多选筛选（负面清单）
+    await page.locator('[data-testid="cat-th-filter-metricTypes"]').click();
+    await page.waitForSelector('[data-testid="cat-popover-metricTypes"]');
+    await page.locator('[data-action="catf-toggle-mtype"][data-val="负面清单"]').check();
+    const negCnt = await page.locator('.catalog-table-wrap tbody tr[data-level="5"]').count();
+    await page.locator('[data-action="close-cat-col-filter"]').click();
+    assert('选配中心支持按指标类型（负面清单等 5 类）表头漏斗筛选', negCnt === 28, JSON.stringify({ negCnt }));
+    await page.locator('[data-action="clear-cat-col-filter"][data-col="metricTypes"]').click();
+    // 校验右侧固定操作列「详情」打开只读 Boss 指标详情抽屉
+    await page.locator('.catalog-table-wrap tbody tr[data-level="5"] [data-action="open-catalog-indicator-detail"]').first().click();
+    await page.waitForSelector('[data-testid="drawer-catalog-indicator-detail"]');
+    const roInputsCount = await page.locator('[data-testid="drawer-catalog-indicator-detail"] input, [data-testid="drawer-catalog-indicator-detail"] select, [data-testid="drawer-catalog-indicator-detail"] textarea').count();
+    const roDetailText = await page.locator('[data-testid="drawer-catalog-indicator-detail"]').textContent();
+    await page.screenshot({ path: path.join(outDir, '21_catalog_detail_drawer.png') });
+    await page.locator('[data-testid="drawer-catalog-indicator-detail"] [data-action="close-modal"]').first().click();
+    assert('选配中心点击操作列「详情」弹出只读 Boss 指标详情抽屉（不支持修改）',
+      roInputsCount === 0 && roDetailText.includes('标准属性与分类挂载') && !roDetailText.includes('采集形态与汇总规则') && roDetailText.includes('指标类型'),
+      JSON.stringify({ roInputsCount }));
     await page.locator('.catalog-tree-pane [data-action="picker-select-node"][data-dim="standard"][data-key="ISSB"]').click();
     const issbCnt = await page.locator('.catalog-table-wrap tbody tr[data-level="5"]').count();
     await page.locator('.catalog-tree-pane [data-action="picker-select-node"][data-dim="standard"][data-key="A_SHARE"]').click();
@@ -276,7 +352,7 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-action="open-demo-settings"]').click();
     await page.locator('[data-action="load-demo-dataset"]').click();
     await page.locator('[data-action="nav-menu"][data-menu="dispatch"]').click();
-    const demoUnassigned = (await page.locator('.summary-tile-val').first().textContent()).trim();
+    const demoUnassigned = (await page.locator('[data-testid="dispatch-unassigned-count"]').textContent()).trim();
     const demoPublishBtn = await page.locator('[data-action="open-publish-drawer"]').textContent();
     assert('演示数据下任务下发页预置未分派指标(2)与待补发任务行', demoUnassigned === '2' && demoPublishBtn.includes('+2'), JSON.stringify({ demoUnassigned, demoPublishBtn }));
     await page.screenshot({ path: path.join(outDir, '14_dispatch_with_pending.png') });
@@ -317,16 +393,21 @@ fs.mkdirSync(outDir, { recursive: true });
     const sysCountAfterDel = await page.locator('[data-testid="select-indicator-system"] option').count();
     assert('支持维护多套 ESG 指标体系：新增独立空白体系、切换与安全删除', sysCountAfterAdd === sysCountBefore + 1 && newSysEmpty === 1 && sysCountAfterDel === sysCountBefore, JSON.stringify({ sysCountBefore, sysCountAfterAdd, sysCountAfterDel }));
 
-    // 17. 校验「指标性质」与「单位」已拆为两列，且支持碳云表头漏斗筛选
+    // 17. 校验「指标性质」与「单位」已拆为两列、已删「汇总规则」「公式 / 说明」列及列表/卡片切换
     const thTexts = await page.locator('table.cloud-table.single-line thead th').evaluateAll(els => els.map(e => e.textContent.trim()));
-    const splitColsOk = thTexts.includes('指标性质') && thTexts.includes('单位');
+    const splitColsOk = thTexts.includes('指标性质') && thTexts.includes('单位') && !thTexts.includes('汇总规则') && !thTexts.includes('公式 / 说明');
+    const hasViewSwitch = await page.locator('[data-testid="indicators-view-switch"]').count();
     await page.locator('[data-testid="th-filter-sheet"]').click();
     await page.waitForSelector('[data-testid="popover-col-sheet"]');
     await page.locator('[data-action="cf-set-sheet"][data-val="QUANT"]').check();
     await page.screenshot({ path: path.join(outDir, '19_indicators_header_filter.png') });
     const quantFilteredCnt = await page.locator('tr[data-level="5"]').count();
     await page.locator('[data-action="close-col-filter"]').click();
-    assert('指标体系表拆分为「指标性质」与「单位」两列并支持碳云表头漏斗筛选', splitColsOk && quantFilteredCnt > 0 && quantFilteredCnt < 16, JSON.stringify({ thTexts: thTexts.slice(0, 6), quantFilteredCnt }));
+    await page.locator('[data-action="reset-config-filter"]').click();
+    await page.screenshot({ path: path.join(outDir, '25_indicators_list_clean.png') });
+    assert('指标主表已删汇总规则、公式说明列与列表/卡片切换，并支持表头漏斗筛选',
+      splitColsOk && hasViewSwitch === 0 && quantFilteredCnt > 0 && quantFilteredCnt < 16,
+      JSON.stringify({ thTexts, hasViewSwitch, quantFilteredCnt }));
 
     // 18. 校验 AI 收资表全局管理 + 显式必填关联指标体系（跨体系实时切换零绕路）
     await page.locator('[data-action="nav-menu"][data-menu="sheetgen"]').click();
@@ -339,9 +420,9 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.screenshot({ path: path.join(outDir, '21_add_sheet_plan_linked_sys.png') });
     await page.locator('[data-testid="btn-confirm-save-sheet-plan"]').click();
     const spAfterAdd = await page.locator('[data-testid="select-sheet-plan"] option').count();
-    const linkedBadge = await page.locator('[data-testid="badge-linked-system"]').textContent();
+    const cfgSummaryText = await page.locator('[data-testid="sg-step-config"]').textContent();
     await page.screenshot({ path: path.join(outDir, '22_sheetgen_linked_csrd.png') });
-    assert('AI 收资表支持显式关联指定指标体系（SYS-CSRD），页头直显归属且底盘自动联动(6项)', spAfterAdd === spBefore + 1 && linkedBadge.includes('欧盟 CSRD') && linkedBadge.includes('（6）'), JSON.stringify({ spBefore, spAfterAdd, linkedBadge }));
+    assert('AI 收资表支持显式关联指定指标体系（SYS-CSRD），底盘自动联动(6项)', spAfterAdd === spBefore + 1 && cfgSummaryText.includes('欧盟 CSRD') && cfgSummaryText.includes('启披 6 项'), JSON.stringify({ spBefore, spAfterAdd }));
     await page.locator('[data-testid="btn-edit-sheet-plan"]').click();
     await page.fill('#sp-name', '2027 欧盟正式收资表');
     await page.locator('[data-testid="btn-confirm-save-sheet-plan"]').click();
@@ -350,6 +431,73 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-testid="btn-confirm-delete-sheet-plan"]').click();
     const spAfterDel = await page.locator('[data-testid="select-sheet-plan"] option').count();
     assert('AI 收资表支持按年度/版本编辑与安全删除', spAfterDel === spBefore, JSON.stringify({ spBefore, spAfterDel }));
+
+    // 19. 校验多频率收资全链路：任务下发配置（月度/季度/年度）→ 任务填报按期展开重算 → 进度/审核按周期筛选 → ESG数据管理年度/季度/月度趋势与溯源
+    await page.locator('[data-action="nav-menu"][data-menu="dispatch"]').click();
+    const cycleValInit = await page.locator('[data-testid="select-cycle-E3.1.2-06"]').inputValue();
+    await page.selectOption('[data-testid="select-cycle-S1.3.1-01"]', 'MONTHLY');
+    const cycleValAfter = await page.locator('[data-testid="select-cycle-S1.3.1-01"]').inputValue();
+    await page.screenshot({ path: path.join(outDir, '26_dispatch_multi_cycle.png') });
+    await page.locator('[data-action="open-dispatch-editor"][data-dp="E3.1.2-06"]').click();
+    await page.waitForSelector('[data-testid="modal-dispatch-editor"]');
+    const hasTimeAgg = await page.locator('#time-agg-select').count();
+    await page.screenshot({ path: path.join(outDir, '27_dispatch_editor_cycle.png') });
+    await page.locator('[data-testid="modal-dispatch-editor"] [data-action="close-modal"]').first().click();
+    assert('任务下发支持行内配置填报周期（月度/季度/年度）及高级配置时间维汇总方式',
+      cycleValInit === 'MONTHLY' && cycleValAfter === 'MONTHLY' && hasTimeAgg === 1,
+      JSON.stringify({ cycleValInit, cycleValAfter, hasTimeAgg }));
+
+    // 20. 任务填报页无 P0/P1/P2 冗余标签，且支持月度/季度按期网格填报并实时重算年度汇总
+    await page.locator('[data-action="nav-menu"][data-menu="tasks"]').click();
+    const tasksListText = await page.locator('.page-content').textContent();
+    const noP0InTasks = !/P[012]/.test(tasksListText) && !tasksListText.includes('P0 强制');
+    await page.screenshot({ path: path.join(outDir, '28_tasks_clean_list.png') });
+    await page.locator('[data-action="enter-fill-pkg"]').first().click();
+    await page.waitForSelector('[data-testid^="btn-period-grid-"]');
+    const firstPeriodBtn = page.locator('[data-testid^="btn-period-grid-"]').first();
+    const firstPeriodEntryId = (await firstPeriodBtn.getAttribute('data-entry')) || '';
+    await firstPeriodBtn.click();
+    await page.waitForSelector('[data-testid="period-grid-' + firstPeriodEntryId + '"]');
+    const periodInputs = page.locator('[data-testid="period-grid-' + firstPeriodEntryId + '"] input[data-action="edit-period-val"]');
+    const periodInputCnt = await periodInputs.count();
+    await page.screenshot({ path: path.join(outDir, '29_tasks_period_grid.png') });
+    const detailPageText = await page.locator('.cloud-main').textContent();
+    assert('任务填报已清理 P0/P1/P2 与旧菜单名，并支持按期展开月度/季度填报网格',
+      noP0InTasks && periodInputCnt >= 4 && !detailPageText.includes('ESG任务填报') && !/P[012]/.test(detailPageText),
+      JSON.stringify({ noP0InTasks, periodInputCnt }));
+
+    // 21. 进度查看与数据审核支持按周期筛选且无 P0/P1/P2 标签
+    await page.locator('[data-action="nav-menu"][data-menu="matrix"]').click();
+    await page.locator('[data-action="matrix-cycle-filter"][data-val="MONTHLY"]').click();
+    const matrixText = await page.locator('.page-content').textContent();
+    await page.screenshot({ path: path.join(outDir, '30_matrix_cycle.png') });
+    await page.locator('[data-action="nav-menu"][data-menu="review"]').click();
+    const reviewText = await page.locator('.page-content').textContent();
+    await page.screenshot({ path: path.join(outDir, '31_review_cycle.png') });
+    assert('进度查看与数据审核支持周期维度统计筛选且无冗余 P0/P1/P2 标签',
+      matrixText.includes('期次完成') && reviewText.includes('周期与期次') && !/P[012]/.test(reviewText),
+      'ok');
+
+    // 22. ESG数据管理支持年度汇总 / 季度趋势 / 月度趋势切换与两阶段溯源抽屉
+    await page.locator('[data-action="nav-menu"][data-menu="summary"]').click();
+    await page.waitForSelector('[data-testid="summary-annual-table"]');
+    await page.screenshot({ path: path.join(outDir, '32_summary_annual.png') });
+    await page.locator('[data-action="summary-period-view"][data-val="QUARTERLY"]').click();
+    await page.waitForSelector('[data-testid="summary-quarterly-table"]');
+    const qTableText = await page.locator('[data-testid="summary-quarterly-table"]').textContent();
+    await page.screenshot({ path: path.join(outDir, '33_summary_quarterly.png') });
+    await page.locator('[data-action="summary-period-view"][data-val="MONTHLY"]').click();
+    await page.waitForSelector('[data-testid="summary-monthly-table"]');
+    const mTableText = await page.locator('[data-testid="summary-monthly-table"]').textContent();
+    await page.screenshot({ path: path.join(outDir, '34_summary_monthly.png') });
+    await page.locator('[data-action="open-trace-drawer"]').first().click();
+    await page.waitForSelector('[data-testid="drawer-trace"]');
+    const traceText = await page.locator('[data-testid="drawer-trace"]').textContent();
+    await page.screenshot({ path: path.join(outDir, '35_trace_two_stage.png') });
+    await page.locator('[data-testid="drawer-trace"] [data-action="close-modal"]').first().click();
+    assert('ESG数据管理支持年度汇总/季度趋势/月度趋势切换及两阶段合并溯源',
+      qTableText.includes('Q1') && qTableText.includes('Q4') && mTableText.includes('1月') && mTableText.includes('12月') && traceText.includes('阶段一（时间维）') && traceText.includes('阶段二（组织维）'),
+      'ok');
 
     assert('全程零控制台与运行时 JS 报错', errs.length === 0, errs.join(' | '));
 

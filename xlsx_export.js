@@ -215,7 +215,7 @@ export function buildDeptWorkbookBytes({ companyName, reportYear, version, modeL
     ['收资指标构成', `定量指标 ${quantRows.length} 项 · 定性收资项 ${qualRows.length} 项（其中 AI 访谈定制融合 ${rows.filter(r => r.aiModified || r.isCustomHighlight).length} 项）`],
     ['填报防错规范 1（单位锁定）', '请严格按「标准单位」或「允许切换单位」填报数字，严禁手写混填千克/吨或夹带文字；系统回传解析时自动按标准换算系数折算。'],
     ['填报防错规范 2（历史核对）', '表内已自动回填近两年历史参考值（2024/2025），若本年数据波动超过 ±50% 请在备注列说明客观原因。'],
-    ['填报防错规范 3（底稿佐证）', '标记 P0 强制项与访谈承诺待补项（TODO-*）需同步提供「必交证明底稿」列要求的文件（PDF/台账/证书/照片）。'],
+    ['填报防错规范 3（底稿佐证）', '请同步提供「必交证明底稿」列要求的文件（PDF/台账/证书/照片），以支持终审复核与底稿溯源。'],
     ['填报防错规范 4（不适用确认）', '预判不适用的法定议题如无例外情况，请填写“确认不适用”并附对应合规证明（如工业园规划环评批复）作为 A 股第七条兜底依据。']
   ];
 
@@ -223,7 +223,7 @@ export function buildDeptWorkbookBytes({ companyName, reportYear, version, modeL
   const quantHeader = [
     '指标编码',
     '指标名称',
-    '优先级',
+    '采集周期',
     '统计口径与填报提示（融合访谈已知背景）',
     '标准单位 / 允许切换单位',
     '填报边界（分基地/主体）',
@@ -245,13 +245,13 @@ export function buildDeptWorkbookBytes({ companyName, reportYear, version, modeL
         ? r.orgScope.map(o => `${o.name}：[待填]`).join('\n')
         : (r.fillHint || '[待填]');
       const histText = `2024: ${r.history2024 || '-'}\n2025: ${r.history2025 || '-'}`;
-      const prioLabel = r.priority === 'P0' ? 'P0 强制' : r.priority === 'HIGHLIGHT' ? '年度亮点' : r.priority === 'P1' ? 'P1 重要' : 'P2 常规';
+      const cycleLabel = r.collectCycle === 'MONTHLY' ? '月度' : r.collectCycle === 'QUARTERLY' ? '季度' : '年度';
       return {
         _highlight: !!(r.aiModified || r.isCustomHighlight),
         cells: [
           r.dpCode,
           r.name,
-          prioLabel,
+          cycleLabel,
           r.guidance || r.baseGuidance || '',
           unitsText,
           boundaryText,
@@ -268,7 +268,7 @@ export function buildDeptWorkbookBytes({ companyName, reportYear, version, modeL
   const qualHeader = [
     '收资项编码',
     '定性收资项',
-    '优先级',
+    '类型标记',
     '不适用预判',
     '具体采集要点与填报引导（融合阶段一访谈重点与已知信息）',
     `${reportYear}年回复与确认栏`,
@@ -278,7 +278,7 @@ export function buildDeptWorkbookBytes({ companyName, reportYear, version, modeL
   const qualSheetRows = [
     qualHeader,
     ...qualRows.map(r => {
-      const prioLabel = r.priority === 'P0' ? 'P0 强制' : r.priority === 'HIGHLIGHT' ? '年度专题' : r.priority === 'P1' ? 'P1 重要' : '第七条说明';
+      const prioLabel = r.priority === 'HIGHLIGHT' ? '年度亮点' : '常规披露';
       return {
         _highlight: !!(r.aiModified || r.isCustomHighlight || r.naPrejudgment),
         cells: [

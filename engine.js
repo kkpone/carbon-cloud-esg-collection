@@ -1,4 +1,13 @@
-import { MASTER_DATAPOINTS, DERIVED_METRICS, AGG_RULE_OPTIONS, convertToStd } from './data.js';
+import {
+  MASTER_DATAPOINTS,
+  DERIVED_METRICS,
+  AGG_RULE_OPTIONS,
+  COLLECT_CYCLE_OPTIONS,
+  TIME_AGG_OPTIONS,
+  DEFAULT_CYCLE_BY_DP,
+  getPeriodSlotsForCycle,
+  convertToStd
+} from './data.js';
 
 export function getMasterDp(dpCode) {
   return MASTER_DATAPOINTS.find(d => d.dpCode === dpCode) || {
@@ -28,6 +37,175 @@ export function getEffectiveAggRule(state, dpCode) {
   const override = state?.aggRuleOverrides?.[dpCode];
   if (override) return override;
   return getEffectiveDp(state, dpCode).aggRule || 'SUM';
+}
+
+export function getEffectiveCollectCycle(state, dpCode) {
+  const ov = state?.collectCycleOverrides?.[dpCode];
+  if (ov) return ov;
+  const dp = getEffectiveDp(state, dpCode);
+  if (dp.collectCycle) return dp.collectCycle;
+  if (dp.sheetType === 'QUANT' && DEFAULT_CYCLE_BY_DP[dpCode]) {
+    return DEFAULT_CYCLE_BY_DP[dpCode].cycle;
+  }
+  return 'ANNUAL';
+}
+
+export function getEffectiveTimeAggRule(state, dpCode) {
+  const ov = state?.timeAggOverrides?.[dpCode];
+  if (ov) return ov;
+  const dp = getEffectiveDp(state, dpCode);
+  if (dp.timeAggRule) return dp.timeAggRule;
+  if (dp.yearSummary === 1) return 'LATEST';
+  if (dp.sheetType === 'QUANT' && DEFAULT_CYCLE_BY_DP[dpCode]) {
+    return DEFAULT_CYCLE_BY_DP[dpCode].timeAgg;
+  }
+  if (dp.stdUnit === '%') return 'AVG';
+  return dp.sheetType === 'QUANT' ? 'SUM' : 'LATEST';
+}
+
+export function getCycleLabel(cycle) {
+  return COLLECT_CYCLE_OPTIONS.find(o => o.value === cycle)?.label || '年度';
+}
+
+export function getTimeAggLabel(rule) {
+  return TIME_AGG_OPTIONS.find(o => o.value === rule)?.shortLabel || '累计求和';
+}
+
+export function getExpectedPeriodSlots(state, entry, cycleOverride = null) {
+  const year = state?.batch?.reportYear || '2026';
+  const cycle = cycleOverride || entry.collectCycle || getEffectiveCollectCycle(state, entry.dpCode);
+  const allSlots = getPeriodSlotsForCycle(cycle, year);
+  if (cycle === 'ANNUAL') return allSlots;
+  const orgCfg = (state?.batch?.orgs || []).find(o => o.id === entry.orgId);
+  if (!orgCfg) return allSlots;
+  const startM = Number((orgCfg.startMonth || year + '-01').split('-')[1] || 1);
+  const endM = Number((orgCfg.endMonth || year + '-12').split('-')[1] || 12);
+  if (cycle === 'MONTHLY') {
+    return allSlots.filter(s => s.monthNo >= startM && s.monthNo <= endM);
+  }
+  const startQ = Math.floor((startM - 1) / 3) + 1;
+  const endQ = Math.floor((endM - 1) / 3) + 1;
+  return allSlots.filter(s => s.quarterNo >= startQ && s.quarterNo <= endQ);
+}
+
+export function computeEntryPeriodStats(state, entry) {
+  const cycle = entry.collectCycle || getEffectiveCollectCycle(state, entry.dpCode);
+  const timeAgg = entry.timeAggRule || getEffectiveTimeAggRule(state, entry.dpCode);
+  const expectedSlots = getExpectedPeriodSlots(state, entry, cycle);
+  if (cycle === 'ANNUAL') {
+    const filled = entry.sheetType === 'QUANT'
+      ? (entry.rawValue !== '' && entry.rawValue !== null && entry.rawValue !== undefined)
+      : !!(entry.naConfirmed || (entry.qualResponse && entry.qualResponse.trim()));
+    return {
+      cycle,
+      timeAgg,
+      expectedSlots,
+      filledCount: filled ? 1 : 0,
+      expectedCount: 1,
+      missingLabels: filled ? [] : [expectedSlots[0]?.label || '全年']
+    };
+  }
+  const pv = entry.periodValues || {};
+  const filledSlots = [];
+  const missingLabels = [];
+  for (const s of expectedSlots) {
+    const v = pv[s.key];
+    if (v !== '' && v !== null && v !== undefined && Number.isFinite(Number(String(v).replace(/,/g, '')))) {
+      filledSlots.push(s);
+    } else {
+      missingLabels.push(s.label);
+    }
+  }
+  return {
+    cycle,
+    timeAgg,
+    expectedSlots,
+    filledCount: filledSlots.length,
+    expectedCount: expectedSlots.length,
+    missingLabels
+  };
+}
+
+export function aggregateTimeValues(values, timeAggRule = 'SUM') {
+  const nums = values.filter(v => v !== null && v !== undefined && Number.isFinite(Number(v))).map(Number);
+  if (nums.length === 0) return null;
+  if (timeAggRule === 'LATEST') return Number(nums[nums.length - 1].toFixed(4));
+  if (timeAggRule === 'AVG') return Number((nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(4));
+  return Number(nums.reduce((a, b) => a + b, 0).toFixed(4));
+}
+
+export function recomputeEntryFromPeriods(state, entry) {
+  if (!entry || entry.entryMode === 'DELEGATED_AGG' || entry.sheetType !== 'QUANT') return;
+  const cycle = entry.collectCycle || getEffectiveCollectCycle(state, entry.dpCode);
+  const timeAgg = entry.timeAggRule || getEffectiveTimeAggRule(state, entry.dpCode);
+  entry.collectCycle = cycle;
+  entry.timeAggRule = timeAgg;
+  if (cycle === 'ANNUAL') return;
+  const slots = getPeriodSlotsForCycle(cycle, state?.batch?.reportYear || '2026');
+  const pv = entry.periodValues || {};
+  const rawNums = [];
+  const coveredMonths = [];
+  for (const s of slots) {
+    const raw = pv[s.key];
+    if (raw === '' || raw === null || raw === undefined) continue;
+    const n = Number(String(raw).replace(/,/g, '').trim());
+    if (Number.isFinite(n) && n >= 0) {
+      rawNums.push(n);
+      if (cycle === 'MONTHLY') coveredMonths.push(String(s.monthNo).padStart(2, '0'));
+    }
+  }
+  if (cycle === 'MONTHLY') entry.monthsCovered = coveredMonths;
+  const rawAgg = aggregateTimeValues(rawNums, timeAgg);
+  if (rawAgg === null) {
+    entry.rawValue = '';
+    entry.stdValue = null;
+    entry.yoyAlert = false;
+  } else {
+    entry.rawValue = String(rawAgg);
+    entry.stdValue = convertToStd(rawAgg, entry.rawUnit, entry.stdUnit);
+    const hNum = Number(String(entry.history2025 || '').replace(/,/g, ''));
+    entry.yoyAlert = Number.isFinite(hNum) && hNum > 0 && entry.stdValue !== null
+      ? Math.abs((entry.stdValue - hNum) / hNum) * 100 >= 50
+      : false;
+  }
+}
+
+export function getEntryPeriodStdValue(entry, targetType, slotIdx, state) {
+  // targetType: 'MONTHLY' (slotIdx 1..12) | 'QUARTERLY' (slotIdx 1..4)
+  if (!entry || entry.naConfirmed || entry.sheetType !== 'QUANT') return null;
+  const year = state?.batch?.reportYear || '2026';
+  const cycle = entry.collectCycle || getEffectiveCollectCycle(state, entry.dpCode);
+  const timeAgg = entry.timeAggRule || getEffectiveTimeAggRule(state, entry.dpCode);
+  const pv = entry.periodValues || {};
+
+  if (targetType === 'MONTHLY') {
+    if (cycle !== 'MONTHLY') return null;
+    const key = year + '-' + String(slotIdx).padStart(2, '0');
+    const raw = pv[key];
+    if (raw === '' || raw === null || raw === undefined) return null;
+    return convertToStd(raw, entry.rawUnit, entry.stdUnit);
+  }
+  if (targetType === 'QUARTERLY') {
+    if (cycle === 'QUARTERLY') {
+      const key = year + '-Q' + slotIdx;
+      const raw = pv[key];
+      if (raw === '' || raw === null || raw === undefined) return null;
+      return convertToStd(raw, entry.rawUnit, entry.stdUnit);
+    }
+    if (cycle === 'MONTHLY') {
+      const mStart = (slotIdx - 1) * 3 + 1;
+      const vals = [];
+      for (let m = mStart; m < mStart + 3; m++) {
+        const raw = pv[year + '-' + String(m).padStart(2, '0')];
+        if (raw === '' || raw === null || raw === undefined) continue;
+        const std = convertToStd(raw, entry.rawUnit, entry.stdUnit);
+        if (std !== null) vals.push(std);
+      }
+      return aggregateTimeValues(vals, timeAgg);
+    }
+    return null;
+  }
+  return null;
 }
 
 export function buildPackageKey(planRow, strategy) {
@@ -94,12 +272,17 @@ export function computeDispatchPreview(state) {
         items: [],
         quantCount: 0,
         qualCount: 0,
+        monthlyCount: 0,
+        quarterlyCount: 0,
+        annualCount: 0,
         newCount: 0,
         existingCount: 0
       });
     }
     const bucket = pkgMap.get(key);
     const dp = getEffectiveDp(state, row.dpCode);
+    const cycle = getEffectiveCollectCycle(state, row.dpCode);
+    const timeAgg = getEffectiveTimeAggRule(state, row.dpCode);
     const matchedEntry = existingEntries.find(e =>
       e.entryMode !== 'DELEGATED_AGG' &&
       e.dpCode === row.dpCode &&
@@ -107,9 +290,12 @@ export function computeDispatchPreview(state) {
       e.orgId === row.orgId &&
       e.sliceKey === row.sliceKey
     );
-    bucket.items.push({ ...row, dp, matchedEntry });
+    bucket.items.push({ ...row, dp, collectCycle: cycle, timeAggRule: timeAgg, matchedEntry });
     if (dp.sheetType === 'QUANT') bucket.quantCount++;
     else bucket.qualCount++;
+    if (cycle === 'MONTHLY') bucket.monthlyCount++;
+    else if (cycle === 'QUARTERLY') bucket.quarterlyCount++;
+    else bucket.annualCount++;
     if (matchedEntry) bucket.existingCount++;
     else bucket.newCount++;
   }
@@ -356,9 +542,13 @@ export function computePackageMetrics(pkg, allPackages, allEntries) {
   const missingEvidence = leafEntries.filter(e =>
     !e.naConfirmed && (e.evidenceStatus === 'MISSING' || e.evidenceStatus === 'ALERT')
   ).length;
-  const p0Pending = leafEntries.filter(e =>
-    e.priority === 'P0' && !(e.auditStatus === 'FINAL_APPROVED' || (pkg.level >= 2 && e.auditStatus === 'L1_APPROVED'))
-  ).length;
+  let filledPeriods = 0;
+  let expectedPeriods = 0;
+  for (const e of leafEntries) {
+    const st = computeEntryPeriodStats(null, e);
+    filledPeriods += st.filledCount;
+    expectedPeriods += st.expectedCount;
+  }
 
   let status = 'NOT_STARTED';
   if (total === 0) {
@@ -375,7 +565,7 @@ export function computePackageMetrics(pkg, allPackages, allEntries) {
 
   const rate = total === 0 ? 0 : Math.round((completed / total) * 100);
   return {
-    total, completed, submitted, rejected, missingEvidence, p0Pending, rate, status, childCount: childPackages.length
+    total, completed, submitted, rejected, missingEvidence, filledPeriods, expectedPeriods, rate, status, childCount: childPackages.length
   };
 }
 
@@ -441,6 +631,8 @@ export function computeGroupLedger(state, includeDraft = false) {
     if (dpEntries.length === 0) continue;
     const activeEntries = dpEntries.filter(e => eligibleStatuses.includes(e.auditStatus));
     const rule = getEffectiveAggRule(state, dpCode);
+    const collectCycle = getEffectiveCollectCycle(state, dpCode);
+    const timeAggRule = getEffectiveTimeAggRule(state, dpCode);
     const manualVal = state?.manualAggValues?.[dpCode];
     let customCtx = null;
     if (rule === 'CUSTOM') {
@@ -449,6 +641,23 @@ export function computeGroupLedger(state, includeDraft = false) {
       customCtx = { ...ctx, formula };
     }
     const aggVal = aggregateNumbers(activeEntries, rule, manualVal, customCtx);
+
+    // 按期次聚合（阶段一时间聚合 → 阶段二组织合并）：季度 Q1~Q4 与月度 1~12月
+    const quarterValues = [1, 2, 3, 4].map(q => {
+      const virtualEntries = activeEntries
+        .map(e => ({ ...e, stdValue: getEntryPeriodStdValue(e, 'QUARTERLY', q, state) }))
+        .filter(e => e.stdValue !== null);
+      if (virtualEntries.length === 0) return null;
+      return aggregateNumbers(virtualEntries, rule === 'CUSTOM' || rule === 'MANUAL_LOCK' ? 'SUM' : rule, null, null);
+    });
+    const monthValues = Array.from({ length: 12 }, (_, idx) => {
+      const m = idx + 1;
+      const virtualEntries = activeEntries
+        .map(e => ({ ...e, stdValue: getEntryPeriodStdValue(e, 'MONTHLY', m, state) }))
+        .filter(e => e.stdValue !== null);
+      if (virtualEntries.length === 0) return null;
+      return aggregateNumbers(virtualEntries, rule === 'CUSTOM' || rule === 'MANUAL_LOCK' ? 'SUM' : rule, null, null);
+    });
 
     const missingOrgs = [];
     if (dpEntries.length > 0 && state.batch.orgs.length > 1) {
@@ -464,31 +673,28 @@ export function computeGroupLedger(state, includeDraft = false) {
     }
 
     const missingMonths = [];
-    if (dp.needMonthlyCheck) {
-      for (const e of dpEntries) {
-        if (e.auditStatus === 'UNFILLED') continue;
-        const orgCfg = state.batch.orgs.find(o => o.id === e.orgId);
-        if (!orgCfg) continue;
-        const startM = Number((orgCfg.startMonth || '2026-01').split('-')[1]);
-        const endM = Number((orgCfg.endMonth || '2026-12').split('-')[1]);
-        const covered = new Set((e.monthsCovered || []).map(m => Number(m)));
-        const missForOrg = [];
-        for (let m = startM; m <= endM; m++) {
-          if (!covered.has(m)) missForOrg.push(m + '月');
-        }
-        if (missForOrg.length > 0) {
-          missingMonths.push(orgCfg.name + '缺 ' + missForOrg.join('、'));
-        }
+    for (const e of dpEntries) {
+      const eCycle = e.collectCycle || collectCycle;
+      if (eCycle === 'ANNUAL' && !dp.needMonthlyCheck) continue;
+      if (e.auditStatus === 'UNFILLED') continue;
+      const stats = computeEntryPeriodStats(state, e);
+      if (stats.missingLabels.length > 0) {
+        const prefix = e.orgName && e.orgName !== '全集团统筹' ? e.orgName : e.deptName;
+        missingMonths.push(prefix + '缺 ' + stats.missingLabels.slice(0, 4).join('、') + (stats.missingLabels.length > 4 ? '等' + stats.missingLabels.length + '期' : ''));
       }
     }
 
     dpAggMap[dpCode] = {
       dp,
       rule,
+      collectCycle,
+      timeAggRule,
       customCtx,
       allEntries: dpEntries,
       activeEntries,
       value: aggVal,
+      quarterValues,
+      monthValues,
       missingOrgs,
       missingMonths,
       allFinal: dpEntries.length > 0 && dpEntries.every(e => e.auditStatus === 'FINAL_APPROVED'),
@@ -508,6 +714,13 @@ export function computeGroupLedger(state, includeDraft = false) {
     let calcStatus = 'BLOCKED';
     let traceLines = [];
     let formulaText = m.formulaText;
+    const primaryDep = depObjs[0];
+    const collectCycle = depObjs.some(d => d.collectCycle === 'MONTHLY')
+      ? 'MONTHLY'
+      : (depObjs.some(d => d.collectCycle === 'QUARTERLY') ? 'QUARTERLY' : (primaryDep?.collectCycle || 'ANNUAL'));
+    const timeAggRule = primaryDep?.timeAggRule || 'SUM';
+    let quarterValues = [null, null, null, null];
+    let monthValues = Array(12).fill(null);
     const missingOrgs = [...new Set(depObjs.flatMap(d => d.missingOrgs))];
     const missingMonths = [...new Set(depObjs.flatMap(d => d.missingMonths))];
     const allFinal = depObjs.every(d => d.allFinal);
@@ -516,6 +729,8 @@ export function computeGroupLedger(state, includeDraft = false) {
     if (m.calcMode === 'DIRECT_DP') {
       const d0 = depObjs[0];
       value = d0.value;
+      quarterValues = d0.quarterValues;
+      monthValues = d0.monthValues;
       formulaText = d0.rule === 'CUSTOM' && d0.customCtx
         ? '自定义(' + d0.customCtx.formula + ')'
         : d0.rule + '(' + d0.dp.dpCode + ')';
@@ -534,6 +749,8 @@ export function computeGroupLedger(state, includeDraft = false) {
     } else if (m.calcMode === 'EMISSION_DAG') {
       const d0 = depObjs[0];
       formulaText = d0.rule + '(E3.1.2-06) × ' + m.factor + ' tCO2e/万kWh（全国电网平均排放因子）';
+      quarterValues = d0.quarterValues.map(v => v !== null ? Number((v * m.factor).toFixed(2)) : null);
+      monthValues = d0.monthValues.map(v => v !== null ? Number((v * m.factor).toFixed(2)) : null);
       if (d0.value !== null) {
         value = Number((d0.value * m.factor).toFixed(2));
         traceLines = [
@@ -557,6 +774,22 @@ export function computeGroupLedger(state, includeDraft = false) {
             '重算比率 = ' + pv + ' ÷ ' + denom + ' × 100% = ' + value + '%'
           ];
         }
+        quarterValues = [0, 1, 2, 3].map(idx => {
+          const qPv = pvObj?.quarterValues?.[idx];
+          const qGr = gridObj?.quarterValues?.[idx];
+          if (qPv !== null && qPv !== undefined && qGr !== null && qGr !== undefined && (qPv + qGr) > 0) {
+            return Number(((qPv / (qPv + qGr)) * 100).toFixed(2));
+          }
+          return null;
+        });
+        monthValues = Array.from({ length: 12 }, (_, idx) => {
+          const mPv = pvObj?.monthValues?.[idx];
+          const mGr = gridObj?.monthValues?.[idx];
+          if (mPv !== null && mPv !== undefined && mGr !== null && mGr !== undefined && (mPv + mGr) > 0) {
+            return Number(((mPv / (mPv + mGr)) * 100).toFixed(2));
+          }
+          return null;
+        });
       } else if (m.metricCode === 'IND-S-RATIO-01') {
         const fObj = dpAggMap['S1.1.2-03'];
         const tObj = dpAggMap['S1.1.2-01'];
@@ -571,6 +804,14 @@ export function computeGroupLedger(state, includeDraft = false) {
             '重算比率 = ' + female + ' ÷ ' + totalEmp + ' × 100% = ' + value + '%'
           ];
         }
+        quarterValues = [0, 1, 2, 3].map(idx => {
+          const qF = fObj?.quarterValues?.[idx];
+          const qT = tObj?.quarterValues?.[idx];
+          if (qF !== null && qF !== undefined && qT !== null && qT !== undefined && qT > 0) {
+            return Number(((qF / qT) * 100).toFixed(2));
+          }
+          return null;
+        });
       }
     }
 
@@ -592,8 +833,12 @@ export function computeGroupLedger(state, includeDraft = false) {
     const contribEntries = depObjs.flatMap(d => d.allEntries);
     rows.push({
       ...m,
+      collectCycle,
+      timeAggRule,
       formulaText,
       value,
+      quarterValues,
+      monthValues,
       calcStatus,
       traceLines,
       missingOrgs,
@@ -628,11 +873,15 @@ export function computeGroupLedger(state, includeDraft = false) {
       calcMode: 'DIRECT_DP',
       dependsOn: [dpCode],
       stdUnit: dp.stdUnit || '',
+      collectCycle: d0.collectCycle,
+      timeAggRule: d0.timeAggRule,
       formulaText,
       history2025: 0,
       clauses: dp.clauses || [],
       yoyThreshold: 50,
       value,
+      quarterValues: d0.quarterValues,
+      monthValues: d0.monthValues,
       calcStatus,
       traceLines,
       missingOrgs: d0.missingOrgs,
@@ -647,8 +896,11 @@ export function computeGroupLedger(state, includeDraft = false) {
   return rows;
 }
 
-export function computeMatrixBoard(state) {
-  const leafEntries = getLeafEntries(state.entries);
+export function computeMatrixBoard(state, cycleFilter = 'ALL') {
+  const allLeafEntries = getLeafEntries(state.entries);
+  const leafEntries = cycleFilter && cycleFilter !== 'ALL'
+    ? allLeafEntries.filter(e => (e.collectCycle || getEffectiveCollectCycle(state, e.dpCode)) === cycleFilter)
+    : allLeafEntries;
   const depts = state.batch.departments;
   const orgCols = [...state.batch.orgs, { id: 'ORG-ALL', name: '集团统筹' }];
 
@@ -656,15 +908,22 @@ export function computeMatrixBoard(state) {
     const cells = orgCols.map(org => {
       const items = leafEntries.filter(e => e.deptId === dept.id && e.orgId === org.id);
       if (items.length === 0) {
-        return { orgId: org.id, total: 0, state: 'na', ready: 0, alert: 0, missing: 0 };
+        return { orgId: org.id, total: 0, state: 'na', ready: 0, alert: 0, missing: 0, filledPeriods: 0, expectedPeriods: 0 };
       }
       const ready = items.filter(e => e.auditStatus === 'FINAL_APPROVED' && e.evidenceStatus !== 'ALERT').length;
       const alert = items.filter(e => e.auditStatus === 'REJECTED' || e.evidenceStatus === 'ALERT').length;
       const missing = items.length - ready - alert;
+      let filledPeriods = 0;
+      let expectedPeriods = 0;
+      for (const it of items) {
+        const st = computeEntryPeriodStats(state, it);
+        filledPeriods += st.filledCount;
+        expectedPeriods += st.expectedCount;
+      }
       let cellState = 'warn';
       if (alert > 0) cellState = 'danger';
       else if (ready === items.length) cellState = 'ok';
-      return { orgId: org.id, total: items.length, state: cellState, ready, alert, missing };
+      return { orgId: org.id, total: items.length, state: cellState, ready, alert, missing, filledPeriods, expectedPeriods };
     });
     return { dept, cells };
   });

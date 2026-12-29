@@ -757,18 +757,35 @@ export function recomputeDeptSheetCounts(state) {
   const year = state.batch?.reportYear || '2026';
   const ver = sg.version || 'V1.0';
 
-  for (const [sheetKey, list] of byKey.entries()) {
+  const orderedKeys = [];
+  const seenKeys = new Set();
+  for (const prev of (sg.deptSheets || [])) {
+    if (!seenKeys.has(prev.sheetKey)) {
+      seenKeys.add(prev.sheetKey);
+      orderedKeys.push(prev.sheetKey);
+    }
+  }
+  for (const k of byKey.keys()) {
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      orderedKeys.push(k);
+    }
+  }
+
+  for (const sheetKey of orderedKeys) {
+    const list = byKey.get(sheetKey) || [];
     const prev = (sg.deptSheets || []).find(s => s.sheetKey === sheetKey);
     const first = list[0];
-    const dept = (state.batch?.departments || []).find(d => d.id === first.deptId) || { id: first.deptId, name: first.deptName, owner: '待指定' };
+    const deptId = prev?.deptId || first?.deptId;
+    const dept = (state.batch?.departments || []).find(d => d.id === deptId) || { id: deptId, name: prev?.deptName || first?.deptName || '未命名部门', owner: prev?.owner || '待指定' };
     nextSheets.push({
       id: prev?.id || `DS-${sheetKey}`,
       sheetKey,
       deptId: dept.id,
       deptName: prev?.deptName || dept.name,
-      rawDeptName: dept.name,
-      orgId: first.orgId || 'ORG-ALL',
-      orgName: first.orgName || '全集团统筹',
+      rawDeptName: prev?.rawDeptName || dept.name,
+      orgId: prev?.orgId || first?.orgId || 'ORG-ALL',
+      orgName: prev?.orgName || first?.orgName || '全集团统筹',
       owner: prev?.owner || dept.owner || '待指定',
       fileName: prev?.fileName || `${shortCo}_${year}ESG收资表_${dept.name}_${ver}.xlsx`,
       quantCount: list.filter(r => r.sheetType === 'QUANT').length,

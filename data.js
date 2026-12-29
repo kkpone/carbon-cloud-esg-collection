@@ -66,6 +66,43 @@ export const AGG_RULE_OPTIONS = {
   ]
 };
 
+export const COLLECT_CYCLE_OPTIONS = [
+  { value: 'ANNUAL', label: '年度', shortLabel: '按年', slots: 1 },
+  { value: 'QUARTERLY', label: '季度', shortLabel: '按季', slots: 4 },
+  { value: 'MONTHLY', label: '月度', shortLabel: '按月', slots: 12 }
+];
+
+export const TIME_AGG_OPTIONS = [
+  { value: 'SUM', label: '累计求和（流量指标）', shortLabel: '累计求和' },
+  { value: 'LATEST', label: '期末最新值（时点指标）', shortLabel: '期末最新值' },
+  { value: 'AVG', label: '期均值（比率/均值）', shortLabel: '期均值' }
+];
+
+export const DEFAULT_CYCLE_BY_DP = {
+  'E3.1.2-06': { cycle: 'MONTHLY', timeAgg: 'SUM' },
+  'E3.1.2-09': { cycle: 'MONTHLY', timeAgg: 'SUM' },
+  'E2.3.1-04': { cycle: 'MONTHLY', timeAgg: 'SUM' },
+  'E3.2.1-01': { cycle: 'MONTHLY', timeAgg: 'SUM' },
+  'S1.1.2-01': { cycle: 'QUARTERLY', timeAgg: 'LATEST' },
+  'S1.1.2-03': { cycle: 'QUARTERLY', timeAgg: 'LATEST' },
+  'S2.1.4-01': { cycle: 'QUARTERLY', timeAgg: 'LATEST' },
+  'S1.3.1-01': { cycle: 'QUARTERLY', timeAgg: 'SUM' }
+};
+
+export function getPeriodSlotsForCycle(cycle, year = '2026') {
+  const y = String(year || '2026');
+  if (cycle === 'MONTHLY') {
+    return Array.from({ length: 12 }, (_, idx) => {
+      const mm = String(idx + 1).padStart(2, '0');
+      return { key: y + '-' + mm, label: (idx + 1) + '月', monthNo: idx + 1, quarterNo: Math.floor(idx / 3) + 1 };
+    });
+  }
+  if (cycle === 'QUARTERLY') {
+    return [1, 2, 3, 4].map(q => ({ key: y + '-Q' + q, label: 'Q' + q, quarterNo: q }));
+  }
+  return [{ key: y, label: y + '全年' }];
+}
+
 
 // 严格对齐阶段一「ESG披露与评级对标体系选择」三组官方口径（含 513 底表已映射的 S&P CSA）
 export const REGULATORY_CATALOG = [
@@ -424,6 +461,8 @@ export function createBlankState(scale) {
       deptSheets: []
     },
     aggRuleOverrides: {},
+    collectCycleOverrides: {},
+    timeAggOverrides: {},
     customAggFormulas: {},
     indicatorOverrides: {},
     customDatapoints: [],
@@ -442,6 +481,64 @@ export function createPresetState(scale) {
     preset = buildMediumCompanyPreset();
   }
   const dpSet = [];
+  const collectCycleOverrides = {};
+  const timeAggOverrides = {};
+  const year = preset.batch?.reportYear || '2026';
+
+  // 为多频率预设填报行自动生成真实分期数据（月度 / 季度 / 年度），确保按期填报与两阶段汇总完全闭环
+  const monthWeights = [0.076, 0.072, 0.082, 0.084, 0.086, 0.091, 0.095, 0.094, 0.085, 0.081, 0.078, 0.076];
+  const quarterTrend = [0.96, 0.98, 0.99, 1.0];
+  for (const e of preset.entries) {
+    const cfg = DEFAULT_CYCLE_BY_DP[e.dpCode];
+    const cycle = e.sheetType === 'QUANT' && cfg ? cfg.cycle : 'ANNUAL';
+    const timeAgg = e.sheetType === 'QUANT' && cfg ? cfg.timeAgg : (e.sheetType === 'QUANT' ? 'SUM' : 'LATEST');
+    e.collectCycle = cycle;
+    e.timeAggRule = timeAgg;
+    if (cycle !== 'ANNUAL' && e.entryMode !== 'DELEGATED_AGG') {
+      const orgCfg = (preset.batch.orgs || []).find(o => o.id === e.orgId);
+      const startM = Number((orgCfg?.startMonth || year + '-01').split('-')[1] || 1);
+      const endM = Number((orgCfg?.endMonth || year + '-12').split('-')[1] || 12);
+      const pv = {};
+      const rawNum = e.rawValue !== '' && e.rawValue !== null && e.rawValue !== undefined ? Number(String(e.rawValue).replace(/,/g, '')) : NaN;
+      if (cycle === 'MONTHLY' && Number.isFinite(rawNum)) {
+        const activeMonths = (e.monthsCovered && e.monthsCovered.length > 0)
+          ? e.monthsCovered.map(m => Number(m)).filter(m => m >= startM && m <= endM)
+          : Array.from({ length: endM - startM + 1 }, (_, i) => startM + i);
+        const wSum = activeMonths.reduce((acc, m) => acc + (monthWeights[m - 1] || 1 / 12), 0) || 1;
+        let accVal = 0;
+        activeMonths.forEach((m, idx) => {
+          const key = year + '-' + String(m).padStart(2, '0');
+          const val = idx === activeMonths.length - 1
+            ? Number((rawNum - accVal).toFixed(2))
+            : Number((rawNum * ((monthWeights[m - 1] || 1 / 12) / wSum)).toFixed(2));
+          accVal += val;
+          pv[key] = String(val);
+        });
+      } else if (cycle === 'QUARTERLY' && Number.isFinite(rawNum)) {
+        const startQ = Math.floor((startM - 1) / 3) + 1;
+        const endQ = Math.floor((endM - 1) / 3) + 1;
+        const activeQs = [];
+        for (let q = startQ; q <= endQ; q++) activeQs.push(q);
+        if (timeAgg === 'SUM') {
+          const each = Number((rawNum / activeQs.length).toFixed(2));
+          let acc = 0;
+          activeQs.forEach((q, idx) => {
+            const v = idx === activeQs.length - 1 ? Number((rawNum - acc).toFixed(2)) : each;
+            acc += v;
+            pv[year + '-Q' + q] = String(v);
+          });
+        } else {
+          activeQs.forEach((q, idx) => {
+            const v = idx === activeQs.length - 1 ? rawNum : Math.round(rawNum * quarterTrend[q - 1]);
+            pv[year + '-Q' + q] = String(v);
+          });
+        }
+      }
+      e.periodValues = pv;
+    } else if (!e.periodValues) {
+      e.periodValues = {};
+    }
+  }
   const plans = {};
   const leafEntries = preset.entries.filter(e => e.entryMode !== 'DELEGATED_AGG');
   for (const e of leafEntries) {
@@ -496,6 +593,8 @@ export function createPresetState(scale) {
     upstreamReady: true,
     companyIndicators: dpSet,
     dispatchPlans: plans,
+    collectCycleOverrides,
+    timeAggOverrides,
     customAggFormulas: {},
     packageStrategy: scale === 'large' ? 'BY_DEPT_ORG' : 'BY_DEPT',
     packageDraftOverrides: {}

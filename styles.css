@@ -1024,6 +1024,50 @@ table.matrix-table td.dept-head {
   gap: 12px;
 }
 
+.empty-actions-pair {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.empty-actions-pair .btn {
+  min-width: 148px;
+  height: 40px;
+  padding: 0 20px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 8px;
+  justify-content: center;
+}
+
+.btn-peer-ai {
+  background: linear-gradient(135deg, #5b4cf0 0%, #715df8 100%);
+  border-color: #5b4cf0;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(91, 76, 240, 0.2);
+}
+
+.btn-peer-ai:hover:not(:disabled) {
+  background: linear-gradient(135deg, #4f40e6 0%, #6450f0 100%);
+  border-color: #4f40e6;
+  color: #ffffff;
+}
+
+.btn-peer-primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 69, 65, 0.18);
+}
+
+.btn-peer-primary:hover:not(:disabled) {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+  color: #ffffff;
+}
+
 .empty-graphic {
   width: 88px;
   height: 88px;
@@ -2149,6 +2193,183 @@ table.cloud-table.single-line tbody tr.topic-row:hover td.sticky-col-left { back
   background: #f5f7f8;
 }
 
+.catalog-table-wrap .sticky-col-right {
+  position: sticky;
+  right: 0;
+  z-index: 4;
+  background: #ffffff;
+  width: 76px;
+  min-width: 76px;
+  text-align: center;
+  box-shadow: -4px 0 8px -4px rgba(0, 42, 35, 0.1);
+}
+
+.catalog-table-wrap thead th.sticky-col-right {
+  z-index: 6;
+  background: #f5f7f8;
+}
+
+.catalog-table-wrap tbody tr.row-added .sticky-col-right {
+  background: #fafcfd;
+}
+
+.catalog-table-wrap tbody tr.row-picked .sticky-col-right {
+  background: #f1faf7;
+}
+
+.catalog-table-wrap tbody tr:hover .sticky-col-right {
+  background: #f6faf9;
+}
+
+.catalog-table-wrap tbody tr.group-row-M1 td.sticky-col-check,
+.catalog-table-wrap tbody tr.group-row-M1 td.sticky-col-name,
+.catalog-table-wrap tbody tr.group-row-M1 td.sticky-col-right { background: var(--m1-bg) !important; }
+.catalog-table-wrap tbody tr.group-row-M2 td.sticky-col-check,
+.catalog-table-wrap tbody tr.group-row-M2 td.sticky-col-name,
+.catalog-table-wrap tbody tr.group-row-M2 td.sticky-col-right { background: var(--m2-bg) !important; }
+.catalog-table-wrap tbody tr.group-row-M3 td.sticky-col-check,
+.catalog-table-wrap tbody tr.group-row-M3 td.sticky-col-name,
+.catalog-table-wrap tbody tr.group-row-M3 td.sticky-col-right { background: var(--m3-bg) !important; }
+
+.ro-field-val {
+  min-height: 36px;
+  padding: 7px 11px;
+  background: #f7f9fa;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--text-main);
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+/* ESG指标管理：卡片视图（按 E/S/G 分组展示五级指标） */
+.ind-card-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ind-pillar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ind-pillar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: #f7faf9;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.ind-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+.ind-metric-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ind-metric-card:hover {
+  border-color: var(--brand-border);
+  box-shadow: 0 4px 12px rgba(0, 42, 35, 0.06);
+}
+
+.ind-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ind-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 39px;
+}
+
+.ind-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ind-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-light);
+  margin-top: auto;
+}
+
+/* 任务下发：列表行内责任部门多选与加号浮层 */
+.inline-dept-cell {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.inline-dept-add-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px dashed var(--border-strong, #c5d2d0);
+  background: #ffffff;
+  color: var(--brand);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.14s ease;
+}
+
+.inline-dept-add-btn:hover {
+  border-color: var(--brand);
+  background: #eff7f6;
+}
+
+.inline-dept-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 190px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 42, 35, 0.12);
+  z-index: 30;
+  overflow: hidden;
+}
+
 .catalog-table-wrap tbody tr.row-added .sticky-col-check,
 .catalog-table-wrap tbody tr.row-added .sticky-col-name {
   background: #fafcfd;
@@ -2759,6 +2980,43 @@ table.sg-compact-table td {
   background: #f8fcfb;
 }
 
+.sg-dept-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.sg-dept-card:hover .sg-dept-ops,
+.sg-dept-card.active .sg-dept-ops {
+  opacity: 1;
+}
+
+.sg-dept-op-btn {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.sg-dept-op-btn:hover {
+  background: rgba(0, 69, 65, 0.08);
+  color: var(--brand);
+}
+
+.sg-dept-op-btn.danger:hover {
+  background: rgba(217, 45, 32, 0.08);
+  color: var(--danger);
+}
+
 .sg-dept-card.active {
   border-color: var(--brand);
   background: #eef8f5;
@@ -3066,4 +3324,71 @@ tr.sg-row-ai td {
   .sg-config-grid { grid-template-columns: 1fr; }
   .sg-review-layout { grid-template-columns: 1fr; }
   .sg-dept-rail { position: static; }
+}
+
+/* 多频率按期填报展开网格（月度 12 格 / 季度 4 格） */
+.period-expand-row > td {
+  background: #f7fbfa !important;
+  padding: 12px 16px !important;
+}
+
+.period-grid-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.period-grid-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.period-grid-cells {
+  display: grid;
+  gap: 10px;
+}
+
+.period-grid-cells.cols-6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.period-grid-cells.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.period-cell-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.period-cell-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.qual-preview-text {
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  word-break: break-word;
+}
+
+@media (max-width: 1180px) {
+  .period-grid-cells.cols-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .period-grid-cells.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
