@@ -57,6 +57,7 @@ export function renderActiveDialog(state) {
     case 'sg_link_modal': return renderSgLinkModal(state, modal.sheetKey);
     case 'sg_parse_review': return renderSgParseReviewDrawer(state, modal.rowId);
     case 'sg_move_dept_confirm': return renderSgMoveDeptConfirmModal(state, modal);
+    case 'ind_batch_delete': return renderIndBatchDeleteModal(state);
     default: return '';
   }
 }
@@ -2289,6 +2290,34 @@ function renderSgMoveDeptConfirmModal(state, modal) {
         '<button class="btn" data-action="close-modal">取消</button>' +
         '<button class="btn" data-action="confirm-sg-move-dept" data-row="' + esc(row.id) + '" data-target="' + esc(targetDs.sheetKey) + '" data-keep="0">清空原附件并调整</button>' +
         '<button class="btn btn-primary" data-action="confirm-sg-move-dept" data-row="' + esc(row.id) + '" data-target="' + esc(targetDs.sheetKey) + '" data-keep="1" data-testid="btn-confirm-move-keep">一并迁移附件</button>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function renderIndBatchDeleteModal(state) {
+  const codes = state.ui.indicatorSelected || [];
+  if (codes.length === 0) return '';
+  const names = codes.slice(0, 5).map(c => {
+    const dp = getEffectiveDp(state, c);
+    return (dp?.name || c) + '（' + c + '）';
+  });
+  return '<div class="overlay center" data-action="close-modal-backdrop">' +
+    '<div class="modal" style="width:460px;" data-testid="modal-ind-batch-delete">' +
+      '<div class="dialog-head">' +
+        '<div class="dialog-title">批量删除指标</div>' +
+        '<button class="btn-link" data-action="close-modal">✕</button>' +
+      '</div>' +
+      '<div class="dialog-body stack" style="gap:10px;">' +
+        '<div style="font-size:13.5px;line-height:1.65;">确认从当前指标体系中删除选中的 <strong>' + codes.length + '</strong> 项指标吗？删除后不会影响平台标准指标库，后续可随时重新添加。</div>' +
+        '<div class="sg-points-box">' +
+          names.map(n => '<div style="font-size:12.5px;color:var(--text-primary);">· ' + esc(n) + '</div>').join('') +
+          (codes.length > 5 ? '<div class="col-label">… 等共 ' + codes.length + ' 项指标</div>' : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="dialog-foot">' +
+        '<button class="btn" data-action="close-modal">取消</button>' +
+        '<button class="btn btn-danger" data-action="confirm-ind-batch-delete" data-testid="btn-confirm-ind-batch-delete">确认删除（' + codes.length + '）</button>' +
       '</div>' +
     '</div>' +
   '</div>';

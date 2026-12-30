@@ -1240,7 +1240,9 @@ export function parseSheetRowAttachments(state, rowId, forceMode = null) {
   }
 
   if (row.sheetType === 'QUANT') {
-    const baseHist = parseHistoryNumber(row.history2025) ?? parseHistoryNumber(row.history2024);
+    const h25 = parseHistoryNumber(row.history2025);
+    const h24 = parseHistoryNumber(row.history2024);
+    const baseHist = (h25 !== null && h25 > 0) ? h25 : ((h24 !== null && h24 > 0) ? h24 : null);
     const manualNum = parseHistoryNumber(row.externalManualValue);
     let seed = 0;
     for (let i = 0; i < (row.dpCode || '').length; i++) seed += row.dpCode.charCodeAt(i);
@@ -1473,4 +1475,38 @@ export function syncAdoptedSheetRowsToDownstream(state, targetSheetKeys = null) 
 
   syncDelegatedParents(state.entries, state);
   return { syncedRows, archivedFiles };
+}
+
+// 为演示数据集预置少量已回传并解析的样例数据，方便开箱即可在「回收资料与解析」查看完整闭环
+export function seedDemoCollectedAttachments(state) {
+  const sg = ensureSheetGenInitialized(state);
+  const rows = sg.rows || [];
+  if (rows.length === 0) return;
+  const ehsDs = (sg.deptSheets || []).find(s => s.deptId === 'DEPT-EHS') || sg.deptSheets?.[0];
+  if (!ehsDs) return;
+  ensureDeptShareLink(state, ehsDs.sheetKey);
+  const quantSamples = rows.filter(r => r.sheetKey === ehsDs.sheetKey && r.sheetType === 'QUANT').slice(0, 2);
+  const qualSamples = rows.filter(r => r.sheetKey === ehsDs.sheetKey && r.sheetType === 'QUAL').slice(0, 1);
+  const targets = [...quantSamples, ...qualSamples];
+  const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  for (const r of targets) {
+    if ((r.collectedAttachments || []).length > 0) continue;
+    const tpls = getSuggestedAttachmentsForRow(r);
+    r.collectedAttachments = tpls.map((tpl, idx) => ({
+      id: 'ATT-DEMO-' + r.dpCode.replace(/[^A-Za-z0-9]/g, '') + '-' + idx,
+      fileName: tpl.fileName,
+      fileType: tpl.fileType,
+      sizeText: tpl.sizeText,
+      pageCount: tpl.pageCount,
+      pageRef: tpl.pageRef,
+      uploadedAt: nowStr,
+      uploader: ehsDs.owner || '王安环'
+    }));
+    parseSheetRowAttachments(state, r.id);
+  }
+  if (ehsDs.shareLink) {
+    ehsDs.shareLink.lastSubmitAt = nowStr;
+    ehsDs.shareLink.lastSubmitter = ehsDs.owner || '王安环';
+  }
+  recomputeDeptSheetCounts(state);
 }

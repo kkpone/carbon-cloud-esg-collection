@@ -27,7 +27,8 @@ import {
   ensureDeptShareLink,
   moveSheetRowDepartment,
   parseSheetRowAttachments,
-  syncAdoptedSheetRowsToDownstream
+  syncAdoptedSheetRowsToDownstream,
+  seedDemoCollectedAttachments
 } from './sheetgen_engine.js';
 import {
   buildDeptWorkbookBytes,
@@ -181,10 +182,13 @@ function initState(scale, blank = false) {
       sheetGenDeptId: null,
       sheetGenSheetKey: '__ALL__',
       sheetGenPreviewTab: 'QUANT',
+      sheetGenWorkTab: 'config',
       sheetGenRowFilter: 'ALL',
+      sheetGenCollectFilter: 'ALL',
       sheetGenMasterDeptFilter: 'ALL',
       sheetGenKeyword: '',
       sheetGenSelectedRows: [],
+      indicatorSelected: [],
       externalPortal: null,
       expandedSheetDiffs: [],
       sheetQaMessages: [
@@ -231,6 +235,7 @@ function initState(scale, blank = false) {
   ensureSheetGenInitialized(st);
   if (!blank) {
     runSheetGenerationEngine(st);
+    seedDemoCollectedAttachments(st);
     st.ui.sheetGenSheetKey = '__ALL__';
     st.ui.sheetGenDeptId = null;
   }
@@ -923,10 +928,45 @@ document.addEventListener('click', (ev) => {
       break;
     case 'sg-reset-row-filter':
       state.ui.sheetGenRowFilter = 'ALL';
+      state.ui.sheetGenCollectFilter = 'ALL';
       state.ui.sheetGenMasterDeptFilter = 'ALL';
       state.ui.sheetGenKeyword = '';
       render();
       break;
+    case 'sg-switch-work-tab':
+      state.ui.sheetGenWorkTab = target.dataset.val || 'config';
+      state.ui.sheetGenSelectedRows = [];
+      render();
+      break;
+    case 'ind-clear-sel':
+      state.ui.indicatorSelected = [];
+      render();
+      break;
+    case 'open-ind-batch-delete':
+      if ((state.ui.indicatorSelected || []).length === 0) break;
+      state.ui.modal = { type: 'ind_batch_delete' };
+      render();
+      break;
+    case 'confirm-ind-batch-delete': {
+      const delSet = new Set(state.ui.indicatorSelected || []);
+      if (delSet.size === 0) break;
+      state.companyIndicators = (state.companyIndicators || []).filter(c => !delSet.has(c));
+      state.entries = (state.entries || []).filter(e => !delSet.has(e.dpCode));
+      for (const c of delSet) {
+        if (state.dispatchPlans) delete state.dispatchPlans[c];
+        if (state.indicatorOverrides) delete state.indicatorOverrides[c];
+      }
+      if (state.sheetGen?.rows) {
+        state.sheetGen.rows = state.sheetGen.rows.filter(r => !delSet.has(r.dpCode));
+        recomputeDeptSheetCounts(state);
+      }
+      state.ui.indicatorSelected = [];
+      state.ui.modal = null;
+      saveActiveSystemSnapshot(state);
+      showToast('已删除选中的 ' + delSet.size + ' 项指标', 'success');
+      render();
+      break;
+    }
     case 'sg-clear-row-sel':
       state.ui.sheetGenSelectedRows = [];
       render();
@@ -1185,14 +1225,18 @@ document.addEventListener('click', (ev) => {
         showToast('请先为至少 1 项指标上传附件后再提交', 'danger');
         break;
       }
+      const badNa = rows.find(r => r.externalNaConfirmed && !(r.externalNaReason || '').trim());
+      if (badNa) {
+        showToast('请为「' + badNa.name + '」填写不适用原因后再提交', 'danger');
+        break;
+      }
       for (const r of rows) parseSheetRowAttachments(state, r.id);
       const ds = (sg.deptSheets || []).find(s => s.sheetKey === sk);
       if (ds?.shareLink) {
         ds.shareLink.lastSubmitAt = new Date().toISOString().slice(0, 16).replace('T', ' ');
         ds.shareLink.lastSubmitter = state.ui.externalPortal?.submitterName || ds.owner;
       }
-      const aiOn = state.ui.aiEnabled && state.ui.viewState !== 'error_ai';
-      showToast('已提交 ' + rows.length + ' 项资料，' + (aiOn ? 'AI 解析完成，可返回工作台复核采纳' : '已转入待人工对照录入'), 'success');
+      showToast('提交成功，已收到您提交的 ' + rows.length + ' 项资料', 'success');
       render();
       break;
     }
@@ -3651,6 +3695,33 @@ document.addEventListener('change', (ev) => {
     }
     case 'sg-filter-rows': {
       state.ui.sheetGenRowFilter = target.value;
+      render();
+      break;
+    }
+    case 'sg-filter-collect': {
+      state.ui.sheetGenCollectFilter = target.value || 'ALL';
+      render();
+      break;
+    }
+    case 'ind-toggle-sel': {
+      const code = target.dataset.dp;
+      const cur = state.ui.indicatorSelected || [];
+      state.ui.indicatorSelected = target.checked
+        ? [...new Set([...cur, code])]
+        : cur.filter(x => x !== code);
+      render();
+      break;
+    }
+    case 'ind-toggle-branch':
+    case 'ind-toggle-all': {
+      const dps = (target.dataset.dps || '').split(',').map(s => s.trim()).filter(Boolean);
+      const cur = new Set(state.ui.indicatorSelected || []);
+      if (target.checked) {
+        for (const c of dps) cur.add(c);
+      } else {
+        for (const c of dps) cur.delete(c);
+      }
+      state.ui.indicatorSelected = [...cur];
       render();
       break;
     }

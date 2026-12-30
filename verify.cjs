@@ -236,26 +236,40 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.screenshot({ path: path.join(outDir, '11c_sheetgen_dept_link_modal.png') });
     await page.locator('[data-testid="btn-modal-open-portal"]').click();
     await page.waitForSelector('[data-testid="external-collect-portal"]');
-    // 在外部部门上传页为第 1 条定量指标上传 2 份示例附件并提交解析
+    // 校验外部部门上传页极简：仅有一个整体「提交」按钮，无逐行提交、无多余注释与解析文案
+    const portalText = await page.locator('[data-testid="external-collect-portal"]').textContent();
+    const perRowSubmitCnt = await page.locator('[data-action="ext-submit-row"]').count();
+    const batchSampleCnt = await page.locator('[data-action="ext-batch-sample-upload"]').count();
+    const submitBtnTxt = (await page.locator('[data-testid="btn-ext-submit-all"]').textContent()).trim();
+    assert('外部部门上传页已极简化：仅保留整体「提交」操作，无解析文案与多余演示按钮',
+      submitBtnTxt === '提交' && perRowSubmitCnt === 0 && batchSampleCnt === 0 && !portalText.includes('触发解析') && !portalText.includes('数据严格隔离'),
+      JSON.stringify({ submitBtnTxt, perRowSubmitCnt, batchSampleCnt }));
+
+    // 在外部部门上传页通过真实文件上传控件为第 1 条定量与第 1 条定性指标上传附件，然后统一点击整体「提交」
     const firstQuantCard = page.locator('[data-testid^="ext-card-"]').first();
     const quantCardTestId = await firstQuantCard.getAttribute('data-testid');
     const quantRowId = quantCardTestId.replace('ext-card-', '');
-    await page.locator('[data-testid="btn-ext-sample-' + quantRowId + '-0"]').click();
-    if (await page.locator('[data-testid="btn-ext-sample-' + quantRowId + '-1"]').count() > 0) {
-      await page.locator('[data-testid="btn-ext-sample-' + quantRowId + '-1"]').click();
-    }
-    await page.locator('[data-testid="btn-ext-submit-' + quantRowId + '"]').click();
+    await page.locator('[data-testid="input-ext-file-' + quantRowId + '"]').setInputFiles([
+      { name: '2026年度各厂区电费与燃气结算汇总单.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 demo') },
+      { name: '2026年能源消耗月度统计台账.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from('demo') }
+    ]);
     await page.screenshot({ path: path.join(outDir, '11d_external_portal_quant.png') });
-    // 切换定性页签上传示例附件并提交解析
+    // 切换定性页签上传附件
     await page.locator('[data-testid="ext-tab-qual"]').click();
     const firstQualCard = page.locator('[data-testid^="ext-card-"]').first();
     const qualRowId = (await firstQualCard.getAttribute('data-testid')).replace('ext-card-', '');
-    await page.locator('[data-testid="btn-ext-sample-' + qualRowId + '-0"]').click();
-    await page.locator('[data-testid="btn-ext-submit-' + qualRowId + '"]').click();
-    // 返回碳云工作台查看解析结果并复核采纳
+    await page.locator('[data-testid="input-ext-file-' + qualRowId + '"]').setInputFiles([
+      { name: '公司ESG与可持续发展管理制度（2026修订版）.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 qual') }
+    ]);
+    // 点击整体「提交」按钮
+    await page.locator('[data-testid="btn-ext-submit-all"]').click();
+    // 返回碳云工作台，切换到「回收资料与解析」页签查看提交的附件与解析结果
     await page.locator('[data-testid="btn-exit-portal"]').click();
     await page.waitForSelector('[data-testid="sg-step-review"]');
+    await page.locator('[data-testid="tab-sg-work-collect"]').click();
+    await page.waitForSelector('[data-testid="sheet-collect-box"]');
     await page.locator('[data-testid="tab-sheet-quant"]').click();
+    await page.screenshot({ path: path.join(outDir, '11f_sheetgen_collect_tab.png') });
     await page.locator('[data-testid="btn-parse-review-' + quantRowId + '"]').click();
     await page.waitForSelector('[data-testid="drawer-sg-parse-review"]');
     const parsedQuantVal = await page.locator('[data-testid="input-pr-quant-val"]').inputValue();
@@ -271,6 +285,8 @@ fs.mkdirSync(outDir, { recursive: true });
     await page.locator('[data-testid="btn-sg-adopt-parse"]').click();
     await page.locator('[data-testid="btn-sg-sync-adopted"]').click();
     assert('已采纳的定量/定性解析结果可一键同步至下游任务填报与底稿归档', (await page.locator('[data-testid="btn-sg-sync-adopted"]').count()) >= 1, 'masterQuant=' + masterQuantCount + ', dept=' + targetDeptKey);
+    // 切回「收资表清单」继续后续验证
+    await page.locator('[data-testid="tab-sg-work-config"]').click();
 
     // 6. 验证导出真实 .xlsx 文件（校验 ZIP/OOXML 魔数 PK\x03\x04 与双 Sheet 工作表名称）
     const [download] = await Promise.all([
@@ -472,6 +488,18 @@ fs.mkdirSync(outDir, { recursive: true });
     assert('指标主表已删汇总规则、公式说明列与列表/卡片切换，并支持表头漏斗筛选',
       splitColsOk && hasViewSwitch === 0 && quantFilteredCnt > 0 && quantFilteredCnt < 16,
       JSON.stringify({ thTexts, hasViewSwitch, quantFilteredCnt }));
+
+    // 17.1 校验 ESG 指标管理支持批量勾选与批量删除
+    const indBeforeBatchDel = await page.locator('tr[data-level="5"]').count();
+    await page.locator('tr[data-level="5"] .ind-tree-check').nth(indBeforeBatchDel - 1).check();
+    await page.locator('tr[data-level="5"] .ind-tree-check').nth(indBeforeBatchDel - 2).check();
+    await page.waitForSelector('[data-testid="btn-ind-batch-delete"]');
+    await page.screenshot({ path: path.join(outDir, '25b_indicators_batch_checked.png') });
+    await page.locator('[data-testid="btn-ind-batch-delete"]').click();
+    await page.waitForSelector('[data-testid="modal-ind-batch-delete"]');
+    await page.locator('[data-testid="btn-confirm-ind-batch-delete"]').click();
+    const indAfterBatchDel = await page.locator('tr[data-level="5"]').count();
+    assert('ESG指标管理支持批量勾选并二次确认删除指标', indAfterBatchDel === indBeforeBatchDel - 2, JSON.stringify({ indBeforeBatchDel, indAfterBatchDel }));
 
     // 18. 校验 AI 收资表全局管理 + 显式必填关联指标体系（跨体系实时切换零绕路）
     await page.locator('[data-action="nav-menu"][data-menu="sheetgen"]').click();
